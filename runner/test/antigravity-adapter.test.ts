@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
-import { MAX_OUTPUT } from "@agent-board/protocol/runs/session-events"
+import { MAX_OUTPUT } from "@ab-runner/protocol/runs/session-events"
 import { antigravityAdapter } from "../src/harness/antigravity"
 
 // agy 1.6.0 with a loopback Gemini provider, recorded with --no-server and

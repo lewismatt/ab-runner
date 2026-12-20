@@ -1,5 +1,5 @@
 {
-  "name": "@agent-board/runner",
+  "name": "@ab-runner/runner",
   "version": "0.1.0",
   "private": true,
   "description": "Runs coding agents for an Agent Board: on this machine, over SSH, in Docker or in a Vercel Sandbox",
@@ -13,7 +13,7 @@
     "package": "node scripts/package.mjs"
   },
   "dependencies": {
-    "@agent-board/protocol": "workspace:*",
+    "@ab-runner/protocol": "workspace:*",
     "@vercel/blob": "2.9.0",
     "@vercel/board": "0.87.1",
     "@vercel/sandbox": "5.4.1",

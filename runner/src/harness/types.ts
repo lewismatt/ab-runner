@@ -3,7 +3,7 @@
  * unmodified CLI, send it a message, and turn its stream into session events.
  */
 import type { Env } from "../exec"
-import type { SessionEventBody } from "@agent-board/protocol/runs/session-events"
+import type { SessionEventBody } from "@ab-runner/protocol/runs/session-events"
 
 export type TurnEnd = {
   /** The turn ended without an error. */
@@ -31,8 +31,8 @@ export type AdapterOutput = {
 
 /** Where a run works: what a harness's own sandbox may write (D50). */
 export type RunPaths = {
-  choice?: import("@agent-board/protocol/runs/models").Choice
-  limits?: import("@agent-board/protocol/runs/profiles").ToolLimits
+  choice?: import("@ab-runner/protocol/runs/models").Choice
+  limits?: import("@ab-runner/protocol/runs/profiles").ToolLimits
   scratch?: boolean
   instructions?: string
   /** The orchestrator may read local run logs through Claude restricted mode. */
@@ -55,7 +55,7 @@ export type RunPaths = {
 export interface HarnessAdapter {
   /** The Bubblewrap executable when this adapter runs in a box. */
   readonly bwrap?: string
-  models?: () => Promise<import("@agent-board/protocol/runs/models").Models>
+  models?: () => Promise<import("@ab-runner/protocol/runs/models").Models>
   /** The harness's name in AGENTS.md's table, and its board profile (`claude`). */
   readonly name: string
   /**

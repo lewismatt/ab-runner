@@ -15,7 +15,7 @@
  */
 import type { Env } from "../exec"
 import { isLoopbackHttpUrl } from "../loopback"
-import { declarationsText } from "@agent-board/protocol/runs/endpoints"
+import { declarationsText } from "@ab-runner/protocol/runs/endpoints"
 import { board, BoardError, type Board, type MessageView } from "@vercel/board"
 import type { Claims } from "./claims"
 
@@ -259,7 +259,7 @@ export class RunnerBoard {
       seen: string
       free: number
       runner: string
-      endpoints?: import("@agent-board/protocol/runs/endpoints").Endpoint[]
+      endpoints?: import("@ab-runner/protocol/runs/endpoints").Endpoint[]
       models?: Record<string, string>
     }
   ): Promise<boolean> {

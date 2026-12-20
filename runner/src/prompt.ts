@@ -13,14 +13,14 @@ import {
   branchName,
   fenced,
   type HandoffMessage,
-} from "@agent-board/protocol/handoff"
-import { reviewTemplate } from "@agent-board/protocol/handoff/review-template"
+} from "@ab-runner/protocol/handoff"
+import { reviewTemplate } from "@ab-runner/protocol/handoff/review-template"
 import {
   handoffFields,
   handoffTemplate,
-} from "@agent-board/protocol/handoff/template"
-import { mapTask } from "@agent-board/protocol/tasks/map"
-import type { Task } from "@agent-board/protocol/tasks"
+} from "@ab-runner/protocol/handoff/template"
+import { mapTask } from "@ab-runner/protocol/tasks/map"
+import type { Task } from "@ab-runner/protocol/tasks"
 import type { ThreadRead } from "./board"
 import type { RegistryProject } from "./registry"
 

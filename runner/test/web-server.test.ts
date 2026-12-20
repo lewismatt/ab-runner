@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   parseSessionEvent,
   type SessionEvent,
-} from "@agent-board/protocol/runs/session-events"
+} from "@ab-runner/protocol/runs/session-events"
 import { SessionLog } from "../src/log"
 import {
   findTcpPeerUid,

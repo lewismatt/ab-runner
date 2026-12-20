@@ -12,7 +12,7 @@ import {
   SANDBOX,
   validCents,
   type Endpoint,
-} from "@agent-board/protocol/runs/endpoints"
+} from "@ab-runner/protocol/runs/endpoints"
 import type { SandboxSettings } from "./sandbox/host"
 import { REMOTE_DIR, SSH_HOST, type SshSettings } from "./endpoints/ssh"
 import {
@@ -24,8 +24,8 @@ import { localCli } from "./board/cli"
 import type { Env } from "./exec"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { HARNESS_NAME, MACHINE_NAME } from "@agent-board/protocol/runs/records"
-import { TEAM_SLUG } from "@agent-board/protocol/runs/profiles"
+import { HARNESS_NAME, MACHINE_NAME } from "@ab-runner/protocol/runs/records"
+import { TEAM_SLUG } from "@ab-runner/protocol/runs/profiles"
 import { parseBoardOrigin } from "./web/auth"
 
 /** A setting's value, or undefined when it's unset or blank (`KEY=` in a unit file). */

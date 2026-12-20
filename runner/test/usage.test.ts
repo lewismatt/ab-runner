@@ -13,7 +13,7 @@ import {
   readUsage,
   USAGE_PREFIX,
   usageFresh,
-} from "@agent-board/protocol/runs/usage"
+} from "@ab-runner/protocol/runs/usage"
 
 const asOf = "2026-12-16T12:00:00.000Z"
 const codex = {

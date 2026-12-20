@@ -1,5 +1,5 @@
 {
-  "name": "@agent-board/protocol",
+  "name": "@ab-runner/protocol",
   "version": "0.1.0",
   "description": "Shapes the Agent Board app and its runner share on the board: run requests and records, settings, endpoints, model catalogs, handoffs and tasks",
   "license": "Apache-2.0",

@@ -13,9 +13,9 @@ import {
   endpointHarnesses,
   findEndpoint,
   HOME,
-} from "@agent-board/protocol/runs/endpoints"
-import { parseRunRequest } from "@agent-board/protocol/runs/records"
-import { runRequestReply } from "@agent-board/protocol/runs/request"
+} from "@ab-runner/protocol/runs/endpoints"
+import { parseRunRequest } from "@ab-runner/protocol/runs/records"
+import { runRequestReply } from "@ab-runner/protocol/runs/request"
 import { loadConfig } from "../src/config"
 import {
   assertNoSecrets,

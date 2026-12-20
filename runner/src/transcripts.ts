@@ -21,13 +21,13 @@ import {
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { del, list, put } from "@vercel/blob"
-import { RUN_ID } from "@agent-board/protocol/runs/records"
-import { isExpired, type Retention } from "@agent-board/protocol/runs/settings"
+import { RUN_ID } from "@ab-runner/protocol/runs/records"
+import { isExpired, type Retention } from "@ab-runner/protocol/runs/settings"
 import {
   TRANSCRIPT_PREFIX,
   transcriptPath,
   transcriptRoute,
-} from "@agent-board/protocol/runs/transcripts"
+} from "@ab-runner/protocol/runs/transcripts"
 import { maskLog } from "./mask"
 
 /** Where transcripts go: the Blob store, or a folder for runner development. */

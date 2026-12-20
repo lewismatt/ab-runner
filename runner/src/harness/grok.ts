@@ -1,4 +1,4 @@
-import { limitsProblem } from "@agent-board/protocol/runs/profiles"
+import { limitsProblem } from "@ab-runner/protocol/runs/profiles"
 import { isAbsolute, relative } from "node:path"
 import {
   capEdit,
@@ -6,7 +6,7 @@ import {
   type FileEdit,
   type SessionEventBody,
   type ToolKind,
-} from "@agent-board/protocol/runs/session-events"
+} from "@ab-runner/protocol/runs/session-events"
 import { writableDirs } from "./box"
 import { boxed, BWRAP, USAGE_LIMIT } from "./shared"
 import type { AdapterOutput, HarnessAdapter } from "./types"

@@ -6,13 +6,13 @@
  */
 import { createHash } from "node:crypto"
 import type { Board } from "../../src/board/testing"
-import { CHAT_CHANNEL } from "@agent-board/protocol/runs/records"
-import type { Choice } from "@agent-board/protocol/runs/models"
+import { CHAT_CHANNEL } from "@ab-runner/protocol/runs/records"
+import type { Choice } from "@ab-runner/protocol/runs/models"
 import {
   requestedLabel,
   runIdFromDigest,
   runRequestReply,
-} from "@agent-board/protocol/runs/request"
+} from "@ab-runner/protocol/runs/request"
 
 export async function startChat(
   team: Board,

@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { isAbsolute, join, resolve, sep } from "node:path"
-import { parseRunLabel } from "@agent-board/protocol/runs/records"
+import { parseRunLabel } from "@ab-runner/protocol/runs/records"
 import type { RunnerBoard } from "./board"
 import { execFile, type Exec } from "./exec"
 import {

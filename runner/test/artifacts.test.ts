@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { isArtifactListing } from "@agent-board/protocol/runs/artifacts"
+import { isArtifactListing } from "@ab-runner/protocol/runs/artifacts"
 import {
   artifactHeaders,
   artifactToken,

@@ -1,4 +1,4 @@
-import { limitsProblem } from "@agent-board/protocol/runs/profiles"
+import { limitsProblem } from "@ab-runner/protocol/runs/profiles"
 /**
  * The Claude Code adapter (DESIGN §14.5, AB-64).
  *
@@ -29,7 +29,7 @@ import {
   type PlanStep,
   type SessionEventBody,
   type ToolKind,
-} from "@agent-board/protocol/runs/session-events"
+} from "@ab-runner/protocol/runs/session-events"
 import { firstLine, str, USAGE_LIMIT } from "./shared"
 import type { AdapterOutput, HarnessAdapter } from "./types"
 

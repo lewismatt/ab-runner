@@ -23,7 +23,7 @@ import {
   type PartialMessage,
   type SessionEvent,
   type SessionEventBody,
-} from "@agent-board/protocol/runs/session-events"
+} from "@ab-runner/protocol/runs/session-events"
 
 export class SessionLog {
   readonly path: string

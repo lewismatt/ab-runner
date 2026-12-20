@@ -6,7 +6,7 @@ import { antigravityAdapter } from "../src/harness/antigravity"
 import {
   orchestratorLimits,
   type ToolLimits,
-} from "@agent-board/protocol/runs/profiles"
+} from "@ab-runner/protocol/runs/profiles"
 
 const ORCHESTRATOR_LIMITS = orchestratorLimits("example-team")
 

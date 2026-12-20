@@ -12,15 +12,15 @@ import {
   profileMatches,
   SKILLS,
   type AgentProfile,
-} from "@agent-board/protocol/runs/profiles"
-import type { DispatchMode } from "@agent-board/protocol/runs/policy"
+} from "@ab-runner/protocol/runs/profiles"
+import type { DispatchMode } from "@ab-runner/protocol/runs/policy"
 import { createInterface } from "node:readline"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { supported } from "@agent-board/protocol/runs/models"
-import { canReview } from "@agent-board/protocol/runs/request"
-import { buildHandoffJson } from "@agent-board/protocol/handoff"
-import type { Task } from "@agent-board/protocol/tasks"
+import { supported } from "@ab-runner/protocol/runs/models"
+import { canReview } from "@ab-runner/protocol/runs/request"
+import { buildHandoffJson } from "@ab-runner/protocol/handoff"
+import type { Task } from "@ab-runner/protocol/tasks"
 import {
   formatRunLabel,
   runStatusLabels,
@@ -30,11 +30,11 @@ import {
   type RunStatus,
   type SessionRecord,
   type SessionStatus,
-} from "@agent-board/protocol/runs/records"
+} from "@ab-runner/protocol/runs/records"
 import {
   transcriptRoute,
   transcriptWords,
-} from "@agent-board/protocol/runs/transcripts"
+} from "@ab-runner/protocol/runs/transcripts"
 import {
   authorOf,
   isBoardError,
@@ -54,7 +54,7 @@ import {
   type TeardownResult,
 } from "./teardown"
 import { SessionLog } from "./log"
-import { SANDBOX } from "@agent-board/protocol/runs/endpoints"
+import { SANDBOX } from "@ab-runner/protocol/runs/endpoints"
 import { unbox, type SandboxHost, type SandboxTime } from "./sandbox/host"
 import type { Executor, Workspace } from "./endpoints/executor"
 import { localExecutor } from "./endpoints/local"
@@ -178,7 +178,7 @@ export type RunDeps = {
 
 export type RunInput = {
   automatic?: boolean
-  reviews?: import("@agent-board/protocol/runs/settings").ReviewSettings
+  reviews?: import("@ab-runner/protocol/runs/settings").ReviewSettings
   chat?: { repo: string; prompt: string }
   taskId: string
   request: RunRequest

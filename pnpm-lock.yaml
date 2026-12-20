@@ -54,7 +54,7 @@ importers:
 
   runner:
     dependencies:
-      '@agent-board/protocol':
+      '@ab-runner/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
       '@vercel/blob':

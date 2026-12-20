@@ -22,13 +22,13 @@ import {
 } from "node:http"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { RUN_ID } from "@agent-board/protocol/runs/records"
+import { RUN_ID } from "@ab-runner/protocol/runs/records"
 import {
   endsTurn,
   parseSessionEvent,
   type PartialMessage,
   type SessionEvent,
-} from "@agent-board/protocol/runs/session-events"
+} from "@ab-runner/protocol/runs/session-events"
 import type { RunnerListenTarget } from "../config"
 import { maskPartialText, maskValue } from "../mask"
 import type { Control } from "../run"

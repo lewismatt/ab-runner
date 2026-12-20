@@ -7,7 +7,7 @@
  * a container on a Linux server are its four implementations.
  */
 import type { ChildProcess } from "node:child_process"
-import type { EndpointType } from "@agent-board/protocol/runs/endpoints"
+import type { EndpointType } from "@ab-runner/protocol/runs/endpoints"
 import type { Env } from "../exec"
 import type { WorktreePlan } from "../worktree"
 

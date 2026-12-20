@@ -18,18 +18,18 @@ import {
   endpointHarnesses,
   findEndpoint,
   type Endpoint,
-} from "@agent-board/protocol/runs/endpoints"
+} from "@ab-runner/protocol/runs/endpoints"
 import {
   directDispatch,
   localProfile,
   type DispatchMode,
-} from "@agent-board/protocol/runs/policy"
-import type { ReviewSettings } from "@agent-board/protocol/runs/settings"
-import { profileName } from "@agent-board/protocol/board/profile-name"
+} from "@ab-runner/protocol/runs/policy"
+import type { ReviewSettings } from "@ab-runner/protocol/runs/settings"
+import { profileName } from "@ab-runner/protocol/board/profile-name"
 import {
   parseRunRequest,
   type RunRequest,
-} from "@agent-board/protocol/runs/records"
+} from "@ab-runner/protocol/runs/records"
 import { authorOf, type MessageView } from "./board"
 
 export type Trust = {

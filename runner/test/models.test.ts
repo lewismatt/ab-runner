@@ -7,7 +7,7 @@ import {
   encodeModels,
   preferred,
   supported,
-} from "@agent-board/protocol/runs/models"
+} from "@ab-runner/protocol/runs/models"
 import { claudeAdapter } from "../src/harness/claude"
 import { codexAdapter } from "../src/harness/codex"
 import { antigravityModels } from "../src/harness/models"

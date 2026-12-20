@@ -5,7 +5,7 @@ import {
   decodeModels,
   encodeModels,
   type Models,
-} from "@agent-board/protocol/runs/models"
+} from "@ab-runner/protocol/runs/models"
 import type { Env } from "../exec"
 import { shellLine } from "../endpoints/executor"
 

@@ -34,8 +34,8 @@ import {
   artifactKind,
   MAX_ARTIFACTS,
   parseArtifactManifest,
-} from "@agent-board/protocol/runs/artifacts"
-import { RUN_ID } from "@agent-board/protocol/runs/records"
+} from "@ab-runner/protocol/runs/artifacts"
+import { RUN_ID } from "@ab-runner/protocol/runs/records"
 import { maskText } from "../mask"
 import { resolveInWorktree } from "./files"
 

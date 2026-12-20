@@ -4,9 +4,9 @@
  * project's open tasks, mapped as the app maps them, with the state of each
  * review PR that matters read from GitHub. Pure apart from `prOpen`.
  */
-import { findAreaBlocker } from "@agent-board/protocol/tasks/flow"
-import { mapTask } from "@agent-board/protocol/tasks/map"
-import type { Task } from "@agent-board/protocol/tasks"
+import { findAreaBlocker } from "@ab-runner/protocol/tasks/flow"
+import { mapTask } from "@ab-runner/protocol/tasks/map"
+import type { Task } from "@ab-runner/protocol/tasks"
 import type { MessageView } from "./board"
 
 /** Whether a PR is still open: null when GitHub can't say, which counts as open. */

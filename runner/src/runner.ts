@@ -1,4 +1,4 @@
-import { profileMatches } from "@agent-board/protocol/runs/profiles"
+import { profileMatches } from "@ab-runner/protocol/runs/profiles"
 /**
  * The runner service (DESIGN §14.2–§14.3, §14.7, §14.9): follows the board for
  * run requests naming this machine, checks each one, starts it when a slot is
@@ -10,7 +10,7 @@ import {
   parseRunLabel,
   runStatusLabels,
   type RunRequest,
-} from "@agent-board/protocol/runs/records"
+} from "@ab-runner/protocol/runs/records"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -21,7 +21,7 @@ import {
   requestedLabel,
   runRequestReply,
   runRefusal,
-} from "@agent-board/protocol/runs/request"
+} from "@ab-runner/protocol/runs/request"
 import { taskFromThread } from "./prompt"
 import pkg from "../package.json"
 import type { MessageView, RunnerBoard } from "./board"
@@ -31,22 +31,22 @@ import {
   preferred,
   type Catalog,
   type Models,
-} from "@agent-board/protocol/runs/models"
+} from "@ab-runner/protocol/runs/models"
 import type { HarnessAdapter } from "./harness/types"
-import { directDispatch } from "@agent-board/protocol/runs/policy"
+import { directDispatch } from "@ab-runner/protocol/runs/policy"
 import {
   endpointType,
   findEndpoint,
   HOME,
   type Endpoint,
-} from "@agent-board/protocol/runs/endpoints"
+} from "@ab-runner/protocol/runs/endpoints"
 import type { SessionLog } from "./log"
 import { readRegistry, projectFor, type RunnerRegistry } from "./registry"
 import { evaluateRequest, VERCEL_PERSON, type Trust } from "./requests"
 import { type Control, Run, type RunDeps, type RunOutcome } from "./run"
 import { Slots } from "./slots"
 import { parseClaudeUsage, UsagePublisher } from "./usage"
-import type { CodexUsage } from "@agent-board/protocol/runs/usage"
+import type { CodexUsage } from "@ab-runner/protocol/runs/usage"
 import { sweepLeftovers, type LeftoverResult } from "./teardown"
 import { maskText } from "./mask"
 import { LIVE_RUN_STATES, relabelFromSession, settleStaleRun } from "./stale"
@@ -74,9 +74,9 @@ export const DEFAULT_AREA_CHECK_MS = 60_000
 export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   board: RunnerBoard
   machine: string
-  endpoint?: import("@agent-board/protocol/runs/endpoints").Endpoint
+  endpoint?: import("@ab-runner/protocol/runs/endpoints").Endpoint
   /** Every endpoint this runner offers, its own first (AB-152); unset, `endpoint` alone. */
-  endpoints?: import("@agent-board/protocol/runs/endpoints").Endpoint[]
+  endpoints?: import("@ab-runner/protocol/runs/endpoints").Endpoint[]
   adapters: readonly HarnessAdapter[]
   /**
    * Adapters for endpoints away from this machine (AB-158): the CLIs by their

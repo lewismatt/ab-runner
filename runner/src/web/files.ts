@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
-import { RUN_ID } from "@agent-board/protocol/runs/records"
+import { RUN_ID } from "@ab-runner/protocol/runs/records"
 import { NO_SUBMODULES, pinnedWorktreeEnv, SAFE_GIT } from "../git"
 import { maskText } from "../mask"
 

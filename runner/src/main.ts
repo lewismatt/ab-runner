@@ -1,5 +1,5 @@
 /**
- * `pnpm --filter @agent-board/runner start`: the runner service. systemd runs
+ * `pnpm --filter @ab-runner/runner start`: the runner service. systemd runs
  * it as the agent user (`runner/systemd/ab-runner.service`); it never
  * runs on Vercel.
  */
@@ -13,7 +13,7 @@ import type { Executor } from "./endpoints/executor"
 import { sshExecutor, sshVia } from "./endpoints/ssh"
 import { addSandboxTime, monthStore } from "./sandbox/usage"
 import { readRegistry } from "./registry"
-import { billing, findEndpoint } from "@agent-board/protocol/runs/endpoints"
+import { billing, findEndpoint } from "@ab-runner/protocol/runs/endpoints"
 import { readCodexUsage } from "./usage"
 import { antigravityModels, claudeModels, codexModels } from "./harness/models"
 import { antigravityAdapter } from "./harness/antigravity"

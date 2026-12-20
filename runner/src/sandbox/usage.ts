@@ -11,7 +11,7 @@ import {
   sandboxKey,
   validSandboxMonth,
   type SandboxMonth,
-} from "@agent-board/protocol/runs/sandbox-usage"
+} from "@ab-runner/protocol/runs/sandbox-usage"
 import type { SandboxTime } from "./host"
 
 export type MonthStore = {

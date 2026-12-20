@@ -1,4 +1,4 @@
-# @agent-board/runner
+# @ab-runner/runner
 
 The Agent Board runner: a Linux daemon that takes run requests from an Agent
 Board and runs coding agents for them, on this machine, over SSH, in Docker or

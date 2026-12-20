@@ -1,10 +1,10 @@
 import {
   defaultOrchestrator,
   profileText,
-} from "@agent-board/protocol/runs/profiles"
-import { policyText } from "@agent-board/protocol/runs/policy"
+} from "@ab-runner/protocol/runs/profiles"
+import { policyText } from "@ab-runner/protocol/runs/policy"
 import { startChat } from "./helpers/chat"
-import { parseSessionEvent } from "@agent-board/protocol/runs/session-events"
+import { parseSessionEvent } from "@ab-runner/protocol/runs/session-events"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"

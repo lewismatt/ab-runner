@@ -10,7 +10,7 @@ import type {
   ClaudeUsage,
   CodexUsage,
   UsageWindow,
-} from "@agent-board/protocol/runs/usage"
+} from "@ab-runner/protocol/runs/usage"
 
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -144,7 +144,7 @@ import {
   readUsage,
   USAGE_PREFIX,
   type UsageSnapshot,
-} from "@agent-board/protocol/runs/usage"
+} from "@ab-runner/protocol/runs/usage"
 import type { RunnerBoard } from "./board"
 
 /** Serialize writes and recover the latest published observation after a restart. */

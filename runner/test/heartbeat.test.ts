@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   machineStatus,
   parseMachine,
-} from "@agent-board/protocol/runs/settings"
+} from "@ab-runner/protocol/runs/settings"
 import {
   createMemoryRunnerBoard,
   type MemoryRunnerBoard,

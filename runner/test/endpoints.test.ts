@@ -13,8 +13,8 @@ import {
   endpointHarnesses,
   endpointModels,
   endpointType,
-} from "@agent-board/protocol/runs/endpoints"
-import { parseMachine } from "@agent-board/protocol/runs/settings"
+} from "@ab-runner/protocol/runs/endpoints"
+import { parseMachine } from "@ab-runner/protocol/runs/settings"
 import { Slots } from "../src/slots"
 import { loadConfig } from "../src/config"
 import { sshExecutor, remoteEnv } from "../src/endpoints/ssh"

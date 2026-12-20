@@ -1,5 +1,5 @@
 import { get, put } from "@vercel/blob"
-import { validCents } from "@agent-board/protocol/runs/endpoints"
+import { validCents } from "@ab-runner/protocol/runs/endpoints"
 
 type Ledger = { spent: number; etag?: string }
 type Store = {

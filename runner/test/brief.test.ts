@@ -8,8 +8,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, test } from "vitest"
 import { createMemoryBoard, type Board } from "../src/board/testing"
-import { buildHandoffPrompt } from "@agent-board/protocol/handoff"
-import { handoffFields } from "@agent-board/protocol/handoff/template"
+import { buildHandoffPrompt } from "@ab-runner/protocol/handoff"
+import { handoffFields } from "@ab-runner/protocol/handoff/template"
 import type { ThreadRead } from "../src/board"
 import {
   buildRunPrompt,

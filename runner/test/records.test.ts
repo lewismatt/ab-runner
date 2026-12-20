@@ -5,12 +5,12 @@ import {
   parseRunRequest,
   runStatusLabels,
   sessionLabels,
-} from "@agent-board/protocol/runs/records"
+} from "@ab-runner/protocol/runs/records"
 import {
   capOutput,
   MAX_OUTPUT,
   parseSessionEvent,
-} from "@agent-board/protocol/runs/session-events"
+} from "@ab-runner/protocol/runs/session-events"
 
 describe("the run label (§14.4)", () => {
   it("round-trips", () => {

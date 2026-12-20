@@ -13,11 +13,11 @@ import {
   sessionLabels,
   type RunLabel,
   type RunState,
-} from "@agent-board/protocol/runs/records"
+} from "@ab-runner/protocol/runs/records"
 import {
   transcriptRoute,
   transcriptWords,
-} from "@agent-board/protocol/runs/transcripts"
+} from "@ab-runner/protocol/runs/transcripts"
 import {
   claimedAs,
   isBoardError,

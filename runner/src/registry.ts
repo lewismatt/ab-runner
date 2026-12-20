@@ -14,15 +14,15 @@ import {
   parseRetention,
   readMachines,
   type Retention,
-} from "@agent-board/protocol/runs/settings"
+} from "@ab-runner/protocol/runs/settings"
 import {
   readPolicy,
   type DispatchMode,
-} from "@agent-board/protocol/runs/policy"
+} from "@ab-runner/protocol/runs/policy"
 import {
   readProfiles,
   type ProfileView,
-} from "@agent-board/protocol/runs/profiles"
+} from "@ab-runner/protocol/runs/profiles"
 import type { MessageView } from "./board"
 
 export type RegistryProject = {
@@ -38,7 +38,7 @@ export type RegistryProject = {
 }
 
 export type MachineSettings = {
-  defaults?: import("@agent-board/protocol/runs/models").Defaults
+  defaults?: import("@ab-runner/protocol/runs/models").Defaults
   /** Runs at once (§14.9, default 2). */
   slots: number
   /** Harnesses enabled on this machine; null when Settings names none. */

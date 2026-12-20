@@ -17,12 +17,12 @@ Licensed under [Apache-2.0](LICENSE).
 
 | Path                 | What                                                                                                                                                                        |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runner/`            | The daemon (`@agent-board/runner`): it follows the board, claims, runs and records                                                                                         |
-| `packages/protocol/` | `@agent-board/protocol`: the records the board app and the runner share (run requests, run labels, settings, endpoints, model catalogs, agent profiles, handoffs and tasks) |
+| `runner/`            | The daemon (`@ab-runner/runner`): it follows the board, claims, runs and records                                                                                         |
+| `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share (run requests, run labels, settings, endpoints, model catalogs, agent profiles, handoffs and tasks) |
 | `skills/`            | Instructions the runner gives an agent profile, such as the board orchestrator                                                                                              |
 
 The board app itself is a separate, private Next.js app. Anything that writes the
-records in `@agent-board/protocol` can drive this runner.
+records in `@ab-runner/protocol` can drive this runner.
 
 ## Harnesses and endpoints
 
@@ -53,7 +53,7 @@ install the package as the service folder itself:
 
 ```sh
 mkdir -p "$HOME/board-service" && cd "$HOME/board-service"
-npm pack @agent-board/runner
+npm pack @ab-runner/runner
 tar -xzf ab-runner-*.tgz --strip-components=1
 npm install --omit=dev
 ln -sf ../../runner/src/main.mjs node_modules/.bin/ab-runner

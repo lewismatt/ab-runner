@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { MAX_OUTPUT } from "@agent-board/protocol/runs/session-events"
+import { MAX_OUTPUT } from "@ab-runner/protocol/runs/session-events"
 import {
   CODEX_KEY_VARS,
   codexAdapter,
