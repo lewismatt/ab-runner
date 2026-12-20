@@ -129,8 +129,7 @@ describe("what a boxed run may write (AB-101)", () => {
 
   it("hides nothing when no runner folder is named (the usage probe)", () => {
     const run = { worktree: HOME, gitDir: `${HOME}/.codex`, home: HOME }
-    const missingConfig = (p: string) =>
-      p !== `${HOME}/.config/ab-runner`
+    const missingConfig = (p: string) => p !== `${HOME}/.config/ab-runner`
     const args = boxArgs(run, [`${HOME}/.codex`], missingConfig)
     expect(args).not.toContain("--remount-ro")
     expect(args.filter((a) => a === "--tmpfs")).toEqual(["--tmpfs"])
@@ -181,10 +180,7 @@ describe.skipIf(!bwrap)("the box under bubblewrap (AB-101)", () => {
       mkdirSync(join(run.gitDir, dir), { recursive: true })
     writeFileSync(join(run.gitDir, "config"), "[core]\n")
     mkdirSync(join(home, ".config/ab-runner"), { recursive: true })
-    writeFileSync(
-      join(home, ".config/ab-runner/env"),
-      "RUNNER_BLOB_TOKEN=x\n"
-    )
+    writeFileSync(join(home, ".config/ab-runner/env"), "RUNNER_BLOB_TOKEN=x\n")
   }
   const sh = (script: string) =>
     spawnSync(

@@ -194,22 +194,16 @@ describe("local proxy isolation (§14.7, AC 3)", () => {
 
   it("ships a root-owned 0600 systemd socket unit that User=agent processes cannot open", () => {
     const socketUnit = readFileSync(
-      fileURLToPath(
-        new URL("../systemd/ab-runner.socket", import.meta.url)
-      ),
+      fileURLToPath(new URL("../systemd/ab-runner.socket", import.meta.url)),
       "utf8"
     )
-    expect(socketUnit).toContain(
-      "ListenStream=/run/ab-runner/runner.sock"
-    )
+    expect(socketUnit).toContain("ListenStream=/run/ab-runner/runner.sock")
     expect(socketUnit).toContain("SocketUser=root")
     expect(socketUnit).toContain("SocketGroup=root")
     expect(socketUnit).toContain("SocketMode=0600")
 
     const serviceUnit = readFileSync(
-      fileURLToPath(
-        new URL("../systemd/ab-runner.service", import.meta.url)
-      ),
+      fileURLToPath(new URL("../systemd/ab-runner.service", import.meta.url)),
       "utf8"
     )
     expect(serviceUnit).toContain("Requires=ab-runner.socket")

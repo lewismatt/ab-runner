@@ -325,8 +325,7 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     acceptOwnUser: env.RUNNER_ACCEPT_OWN_USER?.trim() === "on",
     harnesses,
     reposDir: env.RUNNER_REPOS_DIR?.trim() || join(home, "repos"),
-    logDir:
-      env.RUNNER_LOG_DIR?.trim() || join(state, "ab-runner", "runs"),
+    logDir: env.RUNNER_LOG_DIR?.trim() || join(state, "ab-runner", "runs"),
     idleMinutes,
     boardCli: boardUrl ? localCli(boardUrl) : boardCommand(env, team),
     claudeCommand: env.RUNNER_CLAUDE_COMMAND?.trim() || "claude",
