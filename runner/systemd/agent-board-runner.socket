@@ -1,0 +1,19 @@
+# Socket for the Agent Board runner's live web server (DESIGN §14.7, D42, AB-66).
+# Owned by root:root (mode 0600) and passed to ab-runner.service via
+# systemd socket activation (LISTEN_FDS). Only tailscaled (root) can connect
+# (`sudo tailscale serve --bg --https=8443 unix:/run/ab-runner/runner.sock`), so
+# agent processes running as User=agent cannot connect and forge
+# Tailscale-User-Login headers.
+[Unit]
+Description=Agent Board runner web socket (Tailscale Serve only)
+
+[Socket]
+ListenStream=/run/ab-runner/runner.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

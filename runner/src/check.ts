@@ -1,0 +1,658 @@
+/**
+ * Verified tool and sign-in inventory for the Agent Board runner (AB-137).
+ *
+ * Every probe uses `stdio: "ignore"` and reads only the exit status, so no
+ * token, account email, OAuth URL or diagnostic output can ever be printed or
+ * logged. Keep `RUNNER_*` secrets out of probe subprocess environments.
+ */
+import { checkEndpoints } from "./endpoints/check"
+import { spawn } from "node:child_process"
+import { existsSync, readdirSync } from "node:fs"
+import { homedir } from "node:os"
+import { join, resolve, sep } from "node:path"
+import pkg from "../package.json" with { type: "json" }
+import { boardCommand, parseHarnesses } from "./config"
+import { localCli } from "./board/cli"
+import type { Env } from "./exec"
+import { reviewGitHubEnv } from "./github"
+
+export type CheckStatus = "ok" | "missing" | "optional"
+
+export type CheckResult = {
+  name: string
+  status: CheckStatus
+  required: boolean
+  message: string
+  fix?: string
+}
+
+export type EnvironmentReport = {
+  ok: boolean
+  results: CheckResult[]
+}
+
+export type CheckDeps = {
+  /** The harnesses that must work; default `RUNNER_HARNESSES`, else the runner's own default. */
+  harnesses?: readonly string[]
+  /** Runs a command, resolving true iff exit code is 0. Must never return output. */
+  succeeds?: (command: string, args: string[], env: Env) => Promise<boolean>
+  exists?: (path: string) => boolean
+  hasDirEntries?: (path: string) => boolean
+  /** The runner's own checkout; default the one this file is in. */
+  checkout?: string
+}
+
+const DEFAULT_TIMEOUT_MS = 15_000
+const STANDARD_HARNESSES = ["claude", "codex", "antigravity"] as const
+/** The Node major `package.json` requires (`24.x`). */
+const NODE_MAJOR = pkg.engines.node.split(".")[0]!
+/** Exits 0 only on that major, so the probe still reads nothing but the status. */
+const NODE_PROBE = `process.exit(process.versions.node.split(".")[0] === "${NODE_MAJOR}" ? 0 : 1)`
+const BOXED_HARNESSES = new Set(["codex", "grok", "antigravity"])
+const BYPASS_ENV_KEYS = [
+  "VERCEL_AUTOMATION_BYPASS_SECRET",
+  "AUTOMATION_BYPASS_SECRET",
+  "BYPASS_SECRET",
+] as const
+
+/** The repository the runner runs from: the folder above `runner/`. */
+export const RUNNER_CHECKOUT = resolve(import.meta.dirname, "../..")
+
+/**
+ * Whether the runner's own checkout is inside the folder that runs' clones
+ * live in (decision AB-139). A run's box writes its clone's `.git`, so the
+ * runner, whose code and `git pull` run unboxed, keeps a checkout of its own.
+ */
+export function checkoutInsideRepos(checkout: string, reposDir: string) {
+  const repos = resolve(reposDir)
+  const own = resolve(checkout)
+  return own === repos || own.startsWith(repos + sep)
+}
+
+function checkCheckout(base: Env, home: string, checkout: string): CheckResult {
+  const reposDir = base.RUNNER_REPOS_DIR?.trim() || join(home, "repos")
+  if (checkoutInsideRepos(checkout, reposDir))
+    return {
+      name: "checkout",
+      status: "missing",
+      required: true,
+      message: `The runner runs from ${checkout}, inside RUNNER_REPOS_DIR (${reposDir}), where runs' clones live.`,
+      fix: 'Clone agent-board to ~/ab-runner as the agent user, install there, and point the unit\'s WorkingDirectory at its runner/ folder (runner/README.md, "Move the runner to its own checkout").',
+    }
+  return {
+    name: "checkout",
+    status: "ok",
+    required: true,
+    message: `The runner runs from ${checkout}, outside RUNNER_REPOS_DIR.`,
+  }
+}
+
+/** Probe environment: strips `RUNNER_*` so runner secrets never reach tool CLIs. */
+export function probeEnv(base: Env): Env {
+  return Object.fromEntries(
+    Object.entries(base).filter(([key]) => !key.startsWith("RUNNER_"))
+  )
+}
+
+/** Only the exit status is used; CLI output can contain account or token data. */
+export function commandSucceeds(
+  command: string,
+  args: string[],
+  env: Env,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      env: env as NodeJS.ProcessEnv,
+      stdio: "ignore",
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+    })
+    child.on("error", () => resolve(false))
+    child.on("close", (code) => resolve(code === 0))
+  })
+}
+
+function defaultHasDirEntries(dir: string): boolean {
+  try {
+    return readdirSync(dir).length > 0
+  } catch {
+    return false
+  }
+}
+
+/** `--harnesses a,b` (or `--harnesses=a,b`) in `argv`; undefined when absent. */
+export function harnessesArg(argv: readonly string[]): string[] | undefined {
+  const at = argv.findIndex(
+    (a) => a === "--harnesses" || a.startsWith("--harnesses=")
+  )
+  if (at < 0) return undefined
+  const flag = argv[at]!
+  const value = flag.includes("=")
+    ? flag.slice(flag.indexOf("=") + 1)
+    : argv[at + 1]
+  const names = value && !value.startsWith("--") ? parseHarnesses(value) : []
+  if (names.length === 0)
+    throw new Error("--harnesses needs names, e.g. --harnesses claude,codex")
+  return names
+}
+
+function boardCli(env: Env): string[] {
+  const boardUrl = env.BOARD_URL?.trim()
+  if (boardUrl) {
+    return localCli(boardUrl)
+  }
+  return boardCommand(env, env.RUNNER_TEAM?.trim() || "<team>")
+}
+
+function hasChrome(
+  home: string,
+  env: Env,
+  exists: (path: string) => boolean,
+  hasDirEntries: (path: string) => boolean
+): boolean {
+  const explicit = env.AGENT_BROWSER_EXECUTABLE_PATH?.trim()
+  if (explicit) return exists(explicit)
+  const paths = [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    join(home, ".config/google-chrome-for-testing"),
+  ]
+  if (paths.some((p) => exists(p))) return true
+  const dirs = [
+    join(home, ".agent-browser/browsers"),
+    join(home, ".cache/ms-playwright"),
+  ]
+  return dirs.some((d) => hasDirEntries(d))
+}
+
+async function checkNode(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env
+): Promise<CheckResult> {
+  const fix = `Install Node ${NODE_MAJOR} LTS and make it the first \`node\` on PATH (~/.local/bin or /usr/local/bin).`
+  if (!(await succeeds("node", ["--version"], env))) {
+    return {
+      name: "node",
+      status: "missing",
+      required: true,
+      message: "node is missing or cannot run on PATH.",
+      fix,
+    }
+  }
+  if (!(await succeeds("node", ["-e", NODE_PROBE], env))) {
+    return {
+      name: "node",
+      status: "missing",
+      required: true,
+      message: `node on PATH is not Node ${NODE_MAJOR}, which this repo requires.`,
+      fix,
+    }
+  }
+  return {
+    name: "node",
+    status: "ok",
+    required: true,
+    message: `Node ${NODE_MAJOR} is on PATH.`,
+  }
+}
+
+async function checkPnpm(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env
+): Promise<CheckResult> {
+  const ok = await succeeds("pnpm", ["--version"], env)
+  if (!ok) {
+    return {
+      name: "pnpm",
+      status: "missing",
+      required: true,
+      message: "pnpm is missing or cannot run on PATH.",
+      fix: "Install pnpm (`corepack enable` or `npm i -g --prefix ~/.local pnpm`) and ensure it is on PATH.",
+    }
+  }
+  return {
+    name: "pnpm",
+    status: "ok",
+    required: true,
+    message: "pnpm is on PATH.",
+  }
+}
+
+async function checkGit(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env
+): Promise<CheckResult> {
+  if (!(await succeeds("git", ["--version"], env))) {
+    return {
+      name: "git",
+      status: "missing",
+      required: true,
+      message: "git is missing or cannot run on PATH.",
+      fix: "Install Git (`sudo apt install git`).",
+    }
+  }
+  if (
+    [
+      "GIT_AUTHOR_NAME",
+      "GIT_AUTHOR_EMAIL",
+      "GIT_COMMITTER_NAME",
+      "GIT_COMMITTER_EMAIL",
+    ].every((key) => env[key]?.trim())
+  )
+    return {
+      name: "git",
+      status: "ok",
+      required: true,
+      message: "git is installed with identity configured in the environment.",
+    }
+  const hasName = await succeeds(
+    "git",
+    ["config", "--global", "--get", "user.name"],
+    env
+  )
+  const hasEmail = await succeeds(
+    "git",
+    ["config", "--global", "--get", "user.email"],
+    env
+  )
+  if (!hasName || !hasEmail) {
+    return {
+      name: "git",
+      status: "missing",
+      required: true,
+      message: "git is installed but global user.name/user.email is not set.",
+      fix: 'Set `git config --global user.name "<name>"` and `git config --global user.email "<email>"`.',
+    }
+  }
+  return {
+    name: "git",
+    status: "ok",
+    required: true,
+    message: "git is installed with global identity configured.",
+  }
+}
+
+async function checkBoardCli(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  base: Env,
+  env: Env
+): Promise<CheckResult> {
+  const cli = boardCli(base)
+  const bin = cli[0] ?? "vercel"
+  const team = base.RUNNER_TEAM?.trim() || "<team>"
+  const local = Boolean(base.BOARD_URL?.trim())
+  const fix = local
+    ? "Start the local board (`pnpm board:local`) and ensure `BOARD_URL` matches it."
+    : `Install Vercel CLI (\`npm i -g --prefix ~/.local vercel\`) and sign in with \`vercel login\`, then verify \`vercel --scope ${team} board whoami\`.`
+
+  if (!(await succeeds(bin, ["--version"], env))) {
+    return {
+      name: "board",
+      status: "missing",
+      required: true,
+      message: `${bin} is missing or cannot run on PATH.`,
+      fix,
+    }
+  }
+  if (!(await succeeds(bin, [...cli.slice(1), "whoami"], env))) {
+    return {
+      name: "board",
+      status: "missing",
+      required: true,
+      message: local
+        ? "board CLI cannot reach the local BOARD_URL."
+        : `board CLI is installed but not signed in for team ${team}.`,
+      fix: local
+        ? fix
+        : `Run \`vercel login\` as this user, then verify \`vercel --scope ${team} board whoami\`.`,
+    }
+  }
+  return {
+    name: "board",
+    status: "ok",
+    required: true,
+    message: local
+      ? "board CLI reached the local BOARD_URL."
+      : `board CLI is installed and signed in for team ${team}.`,
+  }
+}
+
+async function checkGh(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env
+): Promise<CheckResult> {
+  const ghEnv = reviewGitHubEnv(env)
+  if (!(await succeeds("gh", ["--version"], ghEnv))) {
+    return {
+      name: "gh",
+      status: "missing",
+      required: true,
+      message: "gh is missing or cannot run on PATH.",
+      fix: "Install GitHub CLI (`sudo apt install gh`) and sign in with `gh auth login --hostname github.com --with-token`.",
+    }
+  }
+  const ok = await succeeds(
+    "gh",
+    ["api", "--hostname", "github.com", "user", "--silent"],
+    ghEnv
+  )
+  if (!ok) {
+    return {
+      name: "gh",
+      status: "missing",
+      required: true,
+      message: "gh is installed but could not authenticate to github.com.",
+      fix: "Sign in with a fine-grained token (Contents/Pull requests RW, Metadata/Checks/Actions R): `gh auth login --hostname github.com --with-token`.",
+    }
+  }
+  return {
+    name: "gh",
+    status: "ok",
+    required: true,
+    message: "gh is installed and authenticated to github.com.",
+  }
+}
+
+async function checkBrowser(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env,
+  home: string,
+  exists: (path: string) => boolean,
+  hasDirEntries: (path: string) => boolean
+): Promise<CheckResult> {
+  if (!(await succeeds("agent-browser", ["--version"], env))) {
+    return {
+      name: "agent-browser",
+      status: "missing",
+      required: true,
+      message: "agent-browser is missing or cannot run on PATH.",
+      fix: "Install agent-browser: `npm i -g --prefix ~/.local agent-browser && agent-browser install`.",
+    }
+  }
+  if (!hasChrome(home, env, exists, hasDirEntries)) {
+    return {
+      name: "agent-browser",
+      status: "missing",
+      required: true,
+      message: "agent-browser is installed but Chrome was not found.",
+      fix: "Download Chrome for agent-browser: `agent-browser install`.",
+    }
+  }
+  return {
+    name: "agent-browser",
+    status: "ok",
+    required: true,
+    message: "agent-browser and Chrome are available.",
+  }
+}
+
+async function checkBwrap(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env,
+  required: boolean
+): Promise<CheckResult> {
+  const ok = await succeeds("/usr/bin/bwrap", ["--version"], env)
+  if (!ok) {
+    return {
+      name: "bwrap",
+      status: required ? "missing" : "optional",
+      required,
+      message: required
+        ? "/usr/bin/bwrap is missing or cannot run (required for codex, grok, antigravity)."
+        : "/usr/bin/bwrap is not installed (needed only for boxed harnesses).",
+      fix: "Install Bubblewrap: `sudo apt install bubblewrap`.",
+    }
+  }
+  return {
+    name: "bwrap",
+    status: "ok",
+    required,
+    message: "/usr/bin/bwrap is available.",
+  }
+}
+
+async function checkHarness(
+  name: string,
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  base: Env,
+  env: Env
+): Promise<CheckResult> {
+  if (name === "claude") {
+    const cmd = base.RUNNER_CLAUDE_COMMAND?.trim() || "claude"
+    if (!(await succeeds(cmd, ["--version"], env))) {
+      return {
+        name: "claude",
+        status: "missing",
+        required: true,
+        message: `${cmd} is missing or cannot run on PATH.`,
+        fix: "Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`.",
+      }
+    }
+    if (
+      !(await succeeds(
+        cmd,
+        ["auth", "status"],
+        base.RUNNER_CLAUDE_API_KEY
+          ? { ...env, ANTHROPIC_API_KEY: base.RUNNER_CLAUDE_API_KEY }
+          : env
+      ))
+    ) {
+      return {
+        name: "claude",
+        status: "missing",
+        required: true,
+        message: "claude is installed but not signed in.",
+        fix: "Sign in as this user: run `claude` and complete login.",
+      }
+    }
+    return {
+      name: "claude",
+      status: "ok",
+      required: true,
+      message: "claude is installed and signed in.",
+    }
+  }
+
+  if (name === "codex") {
+    const cmd = base.RUNNER_CODEX_COMMAND?.trim() || "codex"
+    if (!(await succeeds(cmd, ["--version"], env))) {
+      return {
+        name: "codex",
+        status: "missing",
+        required: true,
+        message: `${cmd} is missing or cannot run on PATH.`,
+        fix: "Install Codex: `npm i -g --prefix ~/.local @openai/codex`.",
+      }
+    }
+    if (!(await succeeds(cmd, ["login", "status"], env))) {
+      return {
+        name: "codex",
+        status: "missing",
+        required: true,
+        message: "codex is installed but not signed in.",
+        fix: "Sign in as this user: `codex login --device-auth`.",
+      }
+    }
+    return {
+      name: "codex",
+      status: "ok",
+      required: true,
+      message: "codex is installed and signed in.",
+    }
+  }
+
+  if (name === "antigravity") {
+    const cmd = base.RUNNER_ANTIGRAVITY_COMMAND?.trim() || "agy"
+    if (!(await succeeds(cmd, ["--version"], env))) {
+      return {
+        name: "antigravity",
+        status: "missing",
+        required: true,
+        message: `${cmd} is missing or cannot run on PATH.`,
+        fix: "Install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`.",
+      }
+    }
+    if (!(await succeeds(cmd, ["login", "--status"], env))) {
+      return {
+        name: "antigravity",
+        status: "missing",
+        required: true,
+        message: "agy is installed but not signed in.",
+        fix: "Sign in as this user: `agy login --no-browser`.",
+      }
+    }
+    return {
+      name: "antigravity",
+      status: "ok",
+      required: true,
+      message: "agy is installed and signed in.",
+    }
+  }
+
+  if (name === "grok") {
+    if (!(await succeeds("grok", ["--version"], env))) {
+      return {
+        name: "grok",
+        status: "missing",
+        required: true,
+        message: "grok is missing or cannot run on PATH.",
+        fix: "Install Grok Build: `npm i -g --prefix ~/.local @xai-official/grok && grok login --device-code`.",
+      }
+    }
+    return {
+      name: "grok",
+      status: "ok",
+      required: true,
+      message: "grok is installed (run a scratch prompt to verify sign-in).",
+    }
+  }
+
+  return {
+    name,
+    status: "missing",
+    required: true,
+    message: `unknown harness "${name}".`,
+    fix: "Use claude, codex, antigravity, or grok in RUNNER_HARNESSES.",
+  }
+}
+
+/** A harness this machine or run doesn't enable never fails the check. */
+function notEnabled(result: CheckResult): CheckResult {
+  return {
+    ...result,
+    required: false,
+    status: result.status === "ok" ? "ok" : "optional",
+    message: `${result.message} Not enabled here.`,
+  }
+}
+
+async function checkDocker(
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  env: Env
+): Promise<CheckResult> {
+  if (!(await succeeds("docker", ["--version"], env))) {
+    return {
+      name: "docker",
+      status: "optional",
+      required: false,
+      message:
+        "docker is not installed (optional; runner wrapper uses preloaded images only).",
+    }
+  }
+  const ok = await succeeds("docker", ["info"], env)
+  return {
+    name: "docker",
+    status: ok ? "ok" : "optional",
+    required: false,
+    message: ok
+      ? "docker is available (runner wraps calls for preloaded images only)."
+      : "docker is installed but daemon is unavailable for this user (optional; expected on linux1, D43).",
+  }
+}
+
+function checkBypassPolicy(base: Env): CheckResult {
+  const stored = BYPASS_ENV_KEYS.filter((key) => Boolean(base[key]?.trim()))
+  if (stored.length > 0) {
+    return {
+      name: "d20-bypass",
+      status: "missing",
+      required: true,
+      message: `deployment bypass secret must not be stored in env (${stored.join(", ")}).`,
+      fix: "Unset the env var; read the D20 bypass secret only at use via `vercel curl`.",
+    }
+  }
+  return {
+    name: "d20-bypass",
+    status: "ok",
+    required: true,
+    message:
+      "no stored bypass secret in env; read at use via `vercel curl` (D20).",
+  }
+}
+
+/** Checks every tool and sign-in a runner host needs, without printing secrets. */
+export async function checkEnvironment(
+  base: Env,
+  deps: CheckDeps = {}
+): Promise<EnvironmentReport> {
+  const succeeds = deps.succeeds ?? commandSucceeds
+  const exists = deps.exists ?? existsSync
+  const hasDirEntries = deps.hasDirEntries ?? defaultHasDirEntries
+  const env = probeEnv(base)
+  const home = env.HOME?.trim() || homedir()
+  const enabled = [
+    ...new Set(deps.harnesses ?? parseHarnesses(base.RUNNER_HARNESSES)),
+  ]
+  // The other standard harnesses are reported, but nobody enabled them here.
+  const others = STANDARD_HARNESSES.filter((h) => !enabled.includes(h))
+  const needsBwrap =
+    base.RUNNER_PORTABLE !== "on" && enabled.some((h) => BOXED_HARNESSES.has(h))
+
+  const results: (CheckResult | CheckResult[])[] = await Promise.all([
+    checkNode(succeeds, env),
+    checkPnpm(succeeds, env),
+    checkGit(succeeds, env),
+    checkBoardCli(succeeds, base, env),
+    checkGh(succeeds, env),
+    checkBrowser(succeeds, env, home, exists, hasDirEntries),
+    checkBwrap(succeeds, env, needsBwrap),
+    ...enabled.map((h) => checkHarness(h, succeeds, base, env)),
+    ...others.map(async (h) =>
+      notEnabled(await checkHarness(h, succeeds, base, env))
+    ),
+    checkDocker(succeeds, env),
+    // Other machines and containers (AB-158): reachable, and how keys reach them.
+    checkEndpoints(base, env, succeeds),
+    Promise.resolve(checkBypassPolicy(base)),
+    Promise.resolve(
+      checkCheckout(base, home, deps.checkout ?? RUNNER_CHECKOUT)
+    ),
+  ])
+
+  const flat = results.flat()
+  const ok = flat.every((r) => !r.required || r.status === "ok")
+  return { ok, results: flat }
+}
+
+/** Formats the report as one line per tool, with exact fixes for missing items. */
+export function formatEnvironmentReport(report: EnvironmentReport): string {
+  const width = Math.max(...report.results.map((r) => r.name.length), 8)
+  const lines = report.results.map((r) => {
+    const tag = r.status.padEnd(8)
+    const name = r.name.padEnd(width)
+    const line = `${tag} ${name}  ${r.message}`
+    return r.fix ? `${line}\n${" ".repeat(width + 11)}fix: ${r.fix}` : line
+  })
+  const missing = report.results.filter(
+    (r) => r.required && r.status !== "ok"
+  ).length
+  lines.push(
+    report.ok
+      ? "All required tools and sign-ins are ready."
+      : `${missing} required check(s) failed.`
+  )
+  return lines.join("\n")
+}

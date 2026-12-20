@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Restarts the Agent Board runner service (AB-78). Run it as a sudoer, from any directory.
+#
+#   runner/scripts/restart          drain: no new run starts, the runs going end their own way,
+#                                   then systemd starts the new runner. Returns at once.
+#   runner/scripts/restart --now    stop the runs going now (each posts `stopped` and its session
+#                                   reply, and the task goes back to Ready), then restart.
+#
+# Requests made meanwhile stay `requested`; the new runner picks them up when it starts.
+# After a unit file change, run `sudo systemctl daemon-reload` first.
+set -euo pipefail
+
+unit=ab-runner.service
+now=false
+case "${1:-}" in
+  "") ;;
+  --now) now=true ;;
+  -h | --help)
+    sed -n '2,11s/^# \{0,1\}//p' "$0"
+    exit 0
+    ;;
+  *)
+    echo "restart: unknown option $1 (try --help)" >&2
+    exit 2
+    ;;
+esac
+
+sudo=()
+[ "$(id -u)" -eq 0 ] || sudo=(sudo -n)
+state=$(systemctl show -p ActiveState --value "$unit")
+
+if $now; then
+  if [ "$state" = active ] || [ "$state" = deactivating ]; then
+    # Stops the runs; during a drain this ends it, and the restart already queued goes ahead.
+    "${sudo[@]}" systemctl kill --kill-whom=main --signal=SIGUSR2 "$unit"
+  fi
+  "${sudo[@]}" systemctl restart "$unit"
+  echo "restart: runner restarted, runs going were stopped"
+else
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  "${sudo[@]}" systemctl restart --no-block "$unit"
+  # The runner says what it's waiting for within a few seconds.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    line=$("${sudo[@]}" journalctl -u "$unit" --since "$since" --no-pager -o cat |
+      grep -E '^draining: (no runs going|waiting for)|following run requests' | tail -n 1 || true)
+    [ -n "$line" ] && break
+  done
+  echo "restart: ${line:-asked systemd to restart; the runner drains its runs first}"
+  echo "restart: follow it with: journalctl -u $unit -f   (stop the runs now: $0 --now)"
+fi

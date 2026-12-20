@@ -1,0 +1,127 @@
+# Agent Board runner
+
+A Linux daemon that runs coding agents for tasks on an Agent Board, a task board
+for coding agents built on [Vercel Board](https://vercel.com/docs). An admin
+presses Run on a task, the board app writes a run request, and the runner takes
+it: it claims the task for the agent, prepares a worktree, starts the agent's
+own CLI there and records the run on the board until the agent hands off.
+
+The runner is the handler. It can run the work on the machine it lives on, send
+it to another machine over SSH, start it in a Docker container, or spawn a
+Vercel Sandbox, each with the context, credentials and environment that run
+needs.
+
+Licensed under [Apache-2.0](LICENSE).
+
+## What is here
+
+| Path                 | What                                                                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runner/`            | The daemon (`@agent-board/runner`): it follows the board, claims, runs and records                                                                                         |
+| `packages/protocol/` | `@agent-board/protocol`: the records the board app and the runner share (run requests, run labels, settings, endpoints, model catalogs, agent profiles, handoffs and tasks) |
+| `skills/`            | Instructions the runner gives an agent profile, such as the board orchestrator                                                                                              |
+
+The board app itself is a separate, private Next.js app. Anything that writes the
+records in `@agent-board/protocol` can drive this runner.
+
+## Harnesses and endpoints
+
+Harnesses: Claude Code, Codex, Grok Build and Antigravity, each through its own
+unmodified CLI and its own sign-in. Every harness but Claude Code runs inside a
+bubblewrap box.
+
+Endpoints, which an admin picks per run:
+
+- **This machine:** a worktree under `RUNNER_REPOS_DIR`, the agent's CLI as the
+  service user.
+- **SSH:** another machine the runner reaches as a user there, with the same
+  layout.
+- **Docker:** a container from an image you name, started per run.
+- **Vercel Sandbox:** a fresh microVM per run. The runner holds the
+  credentials and gives the box only what the run needs.
+
+Each endpoint has its own slots, models and price. Paid runs count against a
+monthly cap that starts at $0.
+
+## Install
+
+The runner needs Linux, Node 24, git, the GitHub CLI and the harness CLIs you
+enable. Run it as a dedicated, unprivileged user, never root.
+
+npm ignores a package's `overrides` when it is installed as a dependency, so
+install the package as the service folder itself:
+
+```sh
+mkdir -p "$HOME/board-service" && cd "$HOME/board-service"
+npm pack @agent-board/runner
+tar -xzf ab-runner-*.tgz --strip-components=1
+npm install --omit=dev
+ln -sf ../../runner/src/main.mjs node_modules/.bin/ab-runner
+```
+
+Then check the machine. `--check` verifies every tool and sign-in the enabled
+harnesses need and prints the exact fix for anything missing, never a secret:
+
+```sh
+RUNNER_MACHINE=linux1 RUNNER_TEAM=<team> RUNNER_APP_PROJECT_ID=prj_... \
+  node node_modules/.bin/ab-runner --check
+```
+
+`runner/systemd/` has a service unit and a root-owned socket for the live view,
+and `runner/Dockerfile` builds an image that runs the runner in a container.
+
+## Configure
+
+Machine facts go in the service user's `~/.config/ab-runner/env`
+(`runner/env.example` lists them). Keep the file `0600`. The settings an admin
+changes from the board, such as slots, harnesses, models and profiles, are read
+from the board.
+
+| Variable                                     | Default                                  | What                                                                                                         |
+| -------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `RUNNER_MACHINE`                             | (required)                               | This machine's name, as the board's settings list it                                                         |
+| `RUNNER_TEAM`                                | (required unless `BOARD_URL` is set)     | The Vercel team whose board it follows                                                                       |
+| `RUNNER_APP_PROJECT_ID`                      | (required unless `RUNNER_APP_PRINCIPAL`) | The board app's Vercel project id: requests its production deployment writes for an admin are trusted        |
+| `RUNNER_APP_PRINCIPAL`                       |                                          | A principal to trust in its place (local boards only)                                                        |
+| `RUNNER_BOARD_CLI`                           | `vercel --scope <team> board`            | The board CLI for claims; `--scope <team>` is added when it names none                                       |
+| `BOARD_URL`                                  | unset (the team board)                   | A board on `127.0.0.1` or `localhost`, for development                                                       |
+| `RUNNER_HARNESSES`                           | `claude`                                 | Harnesses enabled when the board's settings name none                                                        |
+| `RUNNER_REPOS_DIR`                           | `~/repos`                                | Clones, and their `.wt/` worktrees                                                                           |
+| `RUNNER_LOG_DIR`                             | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers                                                                    |
+| `RUNNER_IDLE_MINUTES`                        | `45`                                     | Minutes without output before a run is stopped                                                               |
+| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts                                                         |
+| `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
+| `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
+| `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |
+| `RUNNER_SANDBOX_TEAM_ID`, `..._PROJECT_ID`   | unset (no Sandbox)                       | Where Vercel Sandbox runs are billed                                                                         |
+
+## How a run goes
+
+1. An admin presses Run. The board app writes a run request on the task's
+   thread, as its production deployment, naming the machine, endpoint, harness,
+   model and effort.
+2. The runner sees the request, checks it was written by the app for an admin,
+   and checks the endpoint has a free slot and offers that model.
+3. It claims the task for the harness, makes a worktree on the task's branch
+   and writes a brief: the task, the latest review and how to hand off.
+4. It starts the CLI and streams its output to the run's log and, over the
+   tailnet, to the board's live view.
+5. When the agent hands off, or stops, the runner records the session on the
+   thread, uploads the transcript, and cleans up.
+
+The runner only calls out: to the board, to GitHub and to the endpoints. It
+opens nothing to the internet. The live view is served over Tailscale only.
+
+## Develop
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test            # an in-memory board and fake harness CLIs; no server
+pnpm build           # the protocol package's dist and the runner's bundle
+```
+
+## Security
+
+Report a vulnerability privately through GitHub's security advisories for this
+repository rather than in an issue.

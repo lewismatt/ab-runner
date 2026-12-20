@@ -1,0 +1,47 @@
+# The Agent Board runner (DESIGN §14): runs as the dedicated `agent`
+# user, never root and never on Vercel. Install (the owner's steps, runner/README.md):
+#   sudo cp runner/systemd/ab-runner.{service,socket} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ab-runner.socket ab-runner.service
+#   journalctl -u ab-runner -f
+[Unit]
+Description=Agent Board runner: coding agents for board tasks
+Requires=ab-runner.socket
+After=network-online.target ab-runner.socket
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+# The runner's own checkout, outside RUNNER_REPOS_DIR (~/repos), where boxed runs write
+# their clones' .git (decision AB-139).
+WorkingDirectory=/home/agent/ab-runner/runner
+# Machine facts, plus one secret, RUNNER_BLOB_TOKEN: keep the file 0600 (runner/README.md).
+EnvironmentFile=/home/agent/.config/ab-runner/env
+Environment=NODE_ENV=production
+Environment=PATH=/home/agent/.local/bin:/home/agent/.local/share/pnpm:/usr/local/bin:/usr/bin:/bin
+# Node itself is the main process, with no pnpm or tsx wrapper between: KillMode=mixed sends
+# SIGTERM to the main process only, and a wrapper (pnpm) exited on it without passing it on, so
+# systemd SIGKILLed the runner before it settled anything (AB-77). Keep this in step with the
+# package's `start` script.
+ExecStart=/usr/bin/env node --import tsx --conditions=react-server src/main.ts
+# SIGTERM drains (AB-78): the runner starts no new run, waits for the runs going to end their own
+# way (at the latest the idle limit), then exits; so a stop or restart can take a while, and
+# TimeoutStopSec must not cut it short. `runner/scripts/restart --now` (SIGUSR2) or a machine
+# shutdown stops the runs at once instead: it releases claims still held and posts their session
+# replies. Anything left after the runner exits (a CLI's tools) gets SIGKILL.
+KillMode=mixed
+TimeoutStopSec=infinity
+Restart=on-failure
+RestartSec=30
+
+# Hardening that leaves the agent user's own home working (D43).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=tmpfs
+BindPaths=/home/agent
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

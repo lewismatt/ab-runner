@@ -1,0 +1,13 @@
+packages:
+  - runner
+  - packages/protocol
+
+allowBuilds:
+  # tsx's esbuild finds its platform binary without its postinstall check.
+  esbuild: false
+
+overrides:
+  # AB-147: @vercel/oidc 3.8.10 (through @vercel/blob 2) pins @vercel/cli-config 0.3.1, which pins
+  # zod 4.1.11 (GHSA-mrhx-c7xc-m3w5, fixed in 4.6.6). Remove once @vercel/oidc moves to
+  # @vercel/cli-config 0.6 or later, which asks for zod ^4.6.6 itself.
+  "@vercel/cli-config>zod": ^4.6.6

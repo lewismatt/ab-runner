@@ -1,0 +1,297 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import {
+  checkEnvironment,
+  formatEnvironmentReport,
+  harnessesArg,
+} from "../src/check"
+
+function allOk() {
+  return async () => true
+}
+
+const okDeps = {
+  succeeds: allOk(),
+  exists: () => true,
+  hasDirEntries: () => true,
+  checkout: "/home/agent/ab-runner",
+}
+
+describe("checkEnvironment (AB-137)", () => {
+  it("reports every standard tool ok when installed and signed in", async () => {
+    const report = await checkEnvironment({ HOME: "/home/agent" }, okDeps)
+    expect(report.ok).toBe(true)
+    const names = report.results.map((r) => r.name)
+    for (const expected of [
+      "node",
+      "pnpm",
+      "git",
+      "board",
+      "gh",
+      "agent-browser",
+      "bwrap",
+      "claude",
+      "codex",
+      "antigravity",
+      "docker",
+      "d20-bypass",
+    ]) {
+      expect(names).toContain(expected)
+    }
+    expect(names).not.toContain("grok")
+    expect(report.results.every((r) => r.status === "ok")).toBe(true)
+    expect(formatEnvironmentReport(report)).toContain(
+      "All required tools and sign-ins are ready."
+    )
+  })
+
+  it("checks grok only when RUNNER_HARNESSES enables it", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_HARNESSES: "claude,grok" },
+      okDeps
+    )
+    expect(report.ok).toBe(true)
+    const names = report.results.map((r) => r.name)
+    expect(names).toContain("grok")
+    expect(names).toContain("claude")
+    expect(names).not.toContain("gemini")
+  })
+
+  it("requires only claude by default, like the runner, and reports the rest as optional", async () => {
+    const onlyClaude = {
+      ...okDeps,
+      succeeds: async (cmd: string) =>
+        !["codex", "agy", "/usr/bin/bwrap"].includes(cmd),
+    }
+    const report = await checkEnvironment({ HOME: "/home/agent" }, onlyClaude)
+    expect(report.ok).toBe(true)
+    const byName = Object.fromEntries(report.results.map((r) => [r.name, r]))
+    expect(byName.claude?.required).toBe(true)
+    for (const name of ["codex", "antigravity", "bwrap"])
+      expect(byName[name]).toMatchObject({
+        status: "optional",
+        required: false,
+      })
+  })
+
+  it("requires the harnesses it is given over RUNNER_HARNESSES", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_HARNESSES: "claude" },
+      {
+        ...okDeps,
+        harnesses: ["codex"],
+        succeeds: async (cmd) => !["codex", "claude"].includes(cmd),
+      }
+    )
+    expect(report.ok).toBe(false)
+    const byName = Object.fromEntries(report.results.map((r) => [r.name, r]))
+    expect(byName.codex?.status).toBe("missing")
+    expect(byName.claude?.status).toBe("optional")
+  })
+
+  it("reads --harnesses and refuses it without names", () => {
+    expect(harnessesArg(["--check"])).toBeUndefined()
+    expect(harnessesArg(["--check", "--harnesses", "claude, codex"])).toEqual([
+      "claude",
+      "codex",
+    ])
+    expect(harnessesArg(["--harnesses=grok", "--check"])).toEqual(["grok"])
+    expect(() => harnessesArg(["--check", "--harnesses"])).toThrow(/names/)
+    expect(() => harnessesArg(["--harnesses", "--check"])).toThrow(/names/)
+    expect(() => harnessesArg(["--harnesses="])).toThrow(/names/)
+  })
+
+  it.each([
+    ["v22.22.1", "missing"],
+    ["v24.11.0", "ok"],
+    ["v25.0.0", "missing"],
+  ])("checks the Node major on PATH: %s is %s", async (version, status) => {
+    // Runs the real probe script against a made-up process.versions.node.
+    const succeeds = async (cmd: string, args: string[]) => {
+      if (cmd !== "node" || args[0] !== "-e") return true
+      let code = 1
+      new Function("process", args[1]!)({
+        versions: { node: version.slice(1) },
+        exit: (c: number) => {
+          code = c
+        },
+      })
+      return code === 0
+    }
+    const report = await checkEnvironment(
+      { HOME: "/home/agent" },
+      { ...okDeps, succeeds }
+    )
+    const node = report.results.find((r) => r.name === "node")
+    expect(node?.status).toBe(status)
+    expect(report.ok).toBe(status === "ok")
+    if (status === "missing") expect(node?.fix).toContain("Install Node 24")
+  })
+
+  it("keeps bwrap optional when only unboxed claude is enabled", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_HARNESSES: "claude" },
+      {
+        ...okDeps,
+        succeeds: async (cmd) => cmd !== "/usr/bin/bwrap",
+      }
+    )
+    expect(report.ok).toBe(true)
+    const bwrap = report.results.find((r) => r.name === "bwrap")
+    expect(bwrap?.status).toBe("optional")
+    expect(bwrap?.required).toBe(false)
+  })
+
+  it("fails when bwrap is missing for boxed harnesses", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_HARNESSES: "codex" },
+      {
+        ...okDeps,
+        succeeds: async (cmd) => cmd !== "/usr/bin/bwrap",
+      }
+    )
+    expect(report.ok).toBe(false)
+    const bwrap = report.results.find((r) => r.name === "bwrap")
+    expect(bwrap?.status).toBe("missing")
+    expect(bwrap?.fix).toContain("bubblewrap")
+  })
+
+  it("keeps docker optional when the daemon is unavailable (D43)", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent" },
+      {
+        ...okDeps,
+        succeeds: async (cmd, args) =>
+          !(cmd === "docker" && args[0] === "info"),
+      }
+    )
+    expect(report.ok).toBe(true)
+    const docker = report.results.find((r) => r.name === "docker")
+    expect(docker?.status).toBe("optional")
+    expect(docker?.message).toContain("D43")
+  })
+
+  it("reports missing global git identity with the exact fix", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent" },
+      {
+        ...okDeps,
+        succeeds: async (cmd, args) =>
+          !(cmd === "git" && args.includes("user.email")),
+      }
+    )
+    expect(report.ok).toBe(false)
+    const git = report.results.find((r) => r.name === "git")
+    expect(git?.status).toBe("missing")
+    expect(git?.fix).toContain("git config --global user.email")
+  })
+
+  it("reports missing Chrome when agent-browser binary exists alone", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent" },
+      {
+        ...okDeps,
+        exists: () => false,
+        hasDirEntries: () => false,
+      }
+    )
+    expect(report.ok).toBe(false)
+    const browser = report.results.find((r) => r.name === "agent-browser")
+    expect(browser?.status).toBe("missing")
+    expect(browser?.fix).toContain("agent-browser install")
+  })
+
+  it("fails if a deployment bypass secret is stored in env without printing it", async () => {
+    const secret = "super-secret-bypass-value-123"
+    const report = await checkEnvironment(
+      {
+        HOME: "/home/agent",
+        VERCEL_AUTOMATION_BYPASS_SECRET: secret,
+      },
+      okDeps
+    )
+    expect(report.ok).toBe(false)
+    const text = formatEnvironmentReport(report)
+    expect(text).toContain("d20-bypass")
+    expect(text).toContain("VERCEL_AUTOMATION_BYPASS_SECRET")
+    expect(text).not.toContain(secret)
+  })
+
+  it("reports the right fix on broken PATH and signed-out auth without leaking output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "runner-check-"))
+    try {
+      // Signed-out vercel and gh scripts that print fake secrets to stdout/stderr.
+      writeFileSync(
+        join(dir, "vercel"),
+        `#!/bin/sh
+echo "leak-vercel-secret" >&2
+if [ "$1" = "--version" ]; then exit 0; fi
+exit 1
+`,
+        { mode: 0o700 }
+      )
+      writeFileSync(
+        join(dir, "gh"),
+        `#!/bin/sh
+echo "leak-gh-secret" >&2
+if [ "$1" = "--version" ]; then exit 0; fi
+exit 1
+`,
+        { mode: 0o700 }
+      )
+      const report = await checkEnvironment({
+        PATH: dir,
+        HOME: dir,
+        GH_DEBUG: "api",
+        RUNNER_BLOB_TOKEN: "vercel_blob_rw_secret",
+        RUNNER_HARNESSES: "claude,codex,antigravity",
+      })
+      expect(report.ok).toBe(false)
+      const text = formatEnvironmentReport(report)
+      expect(text).not.toContain("leak-vercel-secret")
+      expect(text).not.toContain("leak-gh-secret")
+      expect(text).not.toContain("vercel_blob_rw_secret")
+
+      const byName = Object.fromEntries(report.results.map((r) => [r.name, r]))
+      expect(byName.board?.status).toBe("missing")
+      expect(byName.board?.fix).toContain("vercel login")
+      expect(byName.gh?.status).toBe("missing")
+      expect(byName.gh?.fix).toContain("gh auth login")
+      expect(byName.node?.status).toBe("missing")
+      expect(byName.pnpm?.status).toBe("missing")
+      expect(byName.git?.status).toBe("missing")
+      expect(byName.claude?.status).toBe("missing")
+      expect(byName.codex?.status).toBe("missing")
+      expect(byName.antigravity?.status).toBe("missing")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("the runner's own checkout (decision AB-139)", () => {
+  it("passes outside RUNNER_REPOS_DIR and fails, with the fix, inside it", async () => {
+    const at = (checkout: string, env: Record<string, string> = {}) =>
+      checkEnvironment({ HOME: "/home/agent", ...env }, { ...okDeps, checkout })
+    const outside = await at("/home/agent/ab-runner")
+    expect(outside.ok).toBe(true)
+    expect(outside.results.find((r) => r.name === "checkout")?.status).toBe(
+      "ok"
+    )
+
+    const inside = await at("/home/agent/repos/agent-board")
+    expect(inside.ok).toBe(false)
+    const result = inside.results.find((r) => r.name === "checkout")!
+    expect(result.status).toBe("missing")
+    expect(result.fix).toContain("~/ab-runner")
+
+    // RUNNER_REPOS_DIR decides, and a sibling with a shared prefix is outside.
+    expect(
+      (await at("/srv/repos/agent-board", { RUNNER_REPOS_DIR: "/srv/repos" }))
+        .ok
+    ).toBe(false)
+    expect((await at("/home/agent/repos-runner/agent-board")).ok).toBe(true)
+  })
+})

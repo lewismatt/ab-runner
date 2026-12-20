@@ -1,0 +1,25 @@
+{
+  "name": "@agent-board/runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs coding agents for an Agent Board: on this machine, over SSH, in Docker or in a Vercel Sandbox",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node --import tsx --conditions=react-server src/main.ts",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "@agent-board/protocol": "workspace:*",
+    "@vercel/blob": "2.9.0",
+    "@vercel/board": "0.87.1",
+    "@vercel/sandbox": "5.4.1",
+    "tsx": "^4.23.16"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

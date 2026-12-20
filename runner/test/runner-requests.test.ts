@@ -1,0 +1,217 @@
+import { existsSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import { antigravityAdapter } from "../src/harness/antigravity"
+import {
+  ADMIN,
+  MACHINE,
+  RUN,
+  registerRunnerCleanup,
+  replies,
+  requestRun,
+  setup,
+  thread,
+  until,
+} from "./helpers/runner-world"
+
+registerRunnerCleanup()
+
+describe("which requests run, and when", () => {
+  it("refuses a request written with a harness profile, once", async () => {
+    const w = await setup({ mode: "exit" })
+    const forged = await requestRun(w, RUN, w.taskId, "claude")
+    expect(await w.runner.handle(forged)).toBe("refused")
+    expect(await w.runner.handle(forged)).toBe("ignored")
+    await w.runner.idle()
+    const t = await thread(w)
+    expect(
+      replies(t, "run-status").map((r) => [r.labels.status, r.text])
+    ).toEqual([
+      [
+        "refused",
+        "Not started: run requests are taken only from an admin, through the board app or their own login.",
+      ],
+    ])
+    expect(t.message.task?.state).toBe("ready")
+    // AB-107: a refused implement request no longer shows as requested.
+    expect(t.message.labels.run).toBe(`cancelled:${MACHINE}/claude:${RUN}`)
+    expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+  })
+
+  it("cancels an implement request for a harness the machine doesn't enable", async () => {
+    const w = await setup({ mode: "exit" })
+    await w.memory.team.label(w.taskId, {
+      set: { run: `requested:${MACHINE}/codex:${RUN}` },
+    })
+    const request = await w.memory.team.as(ADMIN).reply(w.taskId, {
+      text: `Run requested on ${MACHINE} with codex`,
+      labels: {
+        kind: "run",
+        run: RUN,
+        machine: MACHINE,
+        harness: "codex",
+        mode: "implement",
+      },
+    })
+    expect(await w.runner.handle(request)).toBe("refused")
+    await w.runner.idle()
+    const t = await thread(w)
+    expect(replies(t, "run-status").map((r) => r.labels.status)).toEqual([
+      "refused",
+    ])
+    expect(t.message.labels.run).toBe(`cancelled:${MACHINE}/codex:${RUN}`)
+    expect(t.message.task?.state).toBe("ready")
+  })
+
+  it("takes a request once, however often it arrives", async () => {
+    const w = await setup({ mode: "exit" })
+    const request = await requestRun(w)
+    expect(await w.runner.handle(request)).toBe("queued")
+    expect(await w.runner.handle(request)).toBe("ignored")
+    await w.runner.idle()
+    expect(replies(await thread(w), "session")).toHaveLength(1)
+  })
+
+  it("drops a request whose label has moved on (a newer request, or a cancel)", async () => {
+    const w = await setup({ mode: "exit" })
+    const request = await requestRun(w)
+    await w.memory.team.label(w.taskId, {
+      set: { run: `cancelled:${MACHINE}/claude:${RUN}` },
+    })
+    await w.runner.handle(request)
+    await w.runner.idle()
+    const t = await thread(w)
+    expect(replies(t, "run-status")).toEqual([])
+    expect(t.message.task?.state).toBe("ready")
+  })
+
+  it("starts one only when a slot is free", async () => {
+    const w = await setup({ mode: "gate", slots: 1 })
+    const second = (
+      await w.memory.team.tasks.create("demo/work", {
+        text: "Another task",
+        labels: { key: "DM-8" },
+      })
+    ).task
+    await w.runner.handle(await requestRun(w))
+    await w.runner.handle(await requestRun(w, "r_aaaaaaaaaa", second.id))
+    await until(async () => replies(await thread(w), "run-status").length > 0)
+    expect(w.runner.state()).toMatchObject({
+      slots: 1,
+      free: 0,
+      running: [RUN],
+      waiting: ["r_aaaaaaaaaa"],
+    })
+    expect((await thread(w, second.id)).message.task?.state).toBe("ready")
+
+    writeFileSync(join(w.dir, "gate"), "") // both fake runs pass the gate once it exists
+    await w.memory.team
+      .as("claude")
+      .reply(w.taskId, { text: "## Handoff", labels: { kind: "handoff" } })
+    await w.memory.board.claims.release(w.taskId, "claude")
+    // The first run ends; the second takes its slot.
+    await until(async () => replies(await thread(w), "session").length > 0)
+    await until(
+      async () => replies(await thread(w, second.id), "run-status").length > 0
+    )
+    expect(
+      replies(await thread(w, second.id), "run-status")[0].labels.status
+    ).toBe("started")
+    expect(w.runner.state()).toMatchObject({
+      free: 0,
+      running: ["r_aaaaaaaaaa"],
+      waiting: [],
+    })
+  })
+
+  it("on start, picks up a request made while it was off", async () => {
+    const w = await setup({ mode: "exit" })
+    await requestRun(w)
+    await w.runner.recover()
+    await w.runner.idle()
+    expect(replies(await thread(w), "session")[0].labels.status).toBe(
+      "finished"
+    )
+  })
+
+  it("follows the board for new requests", async () => {
+    const w = await setup({ mode: "exit" })
+    const following = w.runner.start()
+    await new Promise((r) => setTimeout(r, 100))
+    await requestRun(w)
+    await until(async () => replies(await thread(w), "session").length > 0)
+    await w.runner.stop()
+    await following
+    expect(replies(await thread(w), "session")[0].labels.status).toBe(
+      "finished"
+    )
+  })
+
+  it("publishes the enabled Antigravity catalog on the machine heartbeat", async () => {
+    const adapter = antigravityAdapter()
+    adapter.models = async () => ({ "gemini-4-neon": ["low", "high"] })
+    const w = await setup({
+      mode: "exit",
+      slots: 2,
+      runner: { adapters: [adapter], harnesses: ["antigravity"] },
+    })
+    const following = w.runner.start()
+    try {
+      await until(async () => {
+        const threads = await w.memory.team.threads({
+          channel: "agent-board/projects",
+        })
+        const machine = threads.threads.find(
+          (t) => t.message.labels?.machine === MACHINE
+        )
+        return (
+          machine?.message.labels?.["models-antigravity"] ===
+          "gemini-4-neon:low,high"
+        )
+      })
+    } finally {
+      await w.runner.stop()
+      await following
+    }
+  })
+
+  it("heartbeats without an empty models label for a disabled harness (AB-123)", async () => {
+    const adapter = antigravityAdapter()
+    adapter.models = async () => ({ "gemini-4-neon": ["low", "high"] })
+    const w = await setup({
+      mode: "exit",
+      slots: 2,
+      runner: { adapters: [adapter], harnesses: ["claude"] },
+    })
+    const following = w.runner.start()
+    try {
+      await until(async () => {
+        const threads = await w.memory.team.threads({
+          channel: "agent-board/projects",
+        })
+        const machine = threads.threads.find(
+          (t) => t.message.labels?.machine === MACHINE
+        )
+        return (
+          !!machine?.message.labels?.seen &&
+          machine.message.labels["models-antigravity"] === undefined
+        )
+      })
+    } finally {
+      await w.runner.stop()
+      await following
+    }
+  })
+
+  it("never starts a run from the label alone", async () => {
+    const w = await setup({ mode: "exit" })
+    await w.memory.team.label(w.taskId, {
+      set: { run: `requested:${MACHINE}/claude:${RUN}` },
+    })
+    await w.runner.recover()
+    await w.runner.idle()
+    const t = await thread(w)
+    expect(t.replies).toEqual([])
+    expect(t.message.task?.state).toBe("ready")
+  })
+})

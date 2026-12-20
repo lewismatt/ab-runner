@@ -1,0 +1,298 @@
+/**
+ * `pnpm --filter @agent-board/runner start`: the runner service. systemd runs
+ * it as the agent user (`runner/systemd/ab-runner.service`); it never
+ * runs on Vercel.
+ */
+import { createServer } from "node:http"
+import { userInfo } from "node:os"
+import { existsSync } from "node:fs"
+import { reserve, spendStore } from "./spend"
+import { SandboxHost } from "./sandbox/host"
+import { dockerExecutor } from "./endpoints/docker"
+import type { Executor } from "./endpoints/executor"
+import { sshExecutor, sshVia } from "./endpoints/ssh"
+import { addSandboxTime, monthStore } from "./sandbox/usage"
+import { readRegistry } from "./registry"
+import { billing, findEndpoint } from "@agent-board/protocol/runs/endpoints"
+import { readCodexUsage } from "./usage"
+import { antigravityModels, claudeModels, codexModels } from "./harness/models"
+import { antigravityAdapter } from "./harness/antigravity"
+import { claudeAdapter } from "./harness/claude"
+import { codexAdapter } from "./harness/codex"
+import { grokAdapter } from "./harness/grok"
+import { cliClaims, createTeamHandle, RunnerBoard } from "./board"
+import { loadConfig } from "./config"
+import { machineShuttingDown } from "./shutdown"
+import { prepareWorktree } from "./worktree"
+import { execFile, execWithTimeout } from "./exec"
+import {
+  checkEnvironment,
+  checkoutInsideRepos,
+  formatEnvironmentReport,
+  harnessesArg,
+  RUNNER_CHECKOUT,
+} from "./check"
+import { ghPrOpen } from "./github"
+import { DEFAULT_PRUNE_TIMEOUT_MS, Runner, RUNNER_VERSION } from "./runner"
+import { blobSink, dirSink, Transcripts } from "./transcripts"
+import { startRunnerServer, type RunningWebServer } from "./web/server"
+
+if (process.argv.includes("--check")) {
+  const report = await checkEnvironment(process.env, {
+    harnesses: harnessesArg(process.argv),
+  })
+  console.log(formatEnvironmentReport(report))
+  process.exit(report.ok ? 0 : 1)
+}
+
+const config = loadConfig(process.env)
+if (checkoutInsideRepos(RUNNER_CHECKOUT, config.reposDir))
+  console.log(
+    `warning: the runner runs from ${RUNNER_CHECKOUT}, inside ${config.reposDir}, where boxed runs write their clones' .git; move it to a checkout of its own (runner/README.md, decision AB-139)`
+  )
+if (config.web?.listen.kind !== "systemd")
+  console.log("systemd socket not supplied, skipping activation")
+if (userInfo().username !== "agent")
+  console.log("agent account not selected, using current service user")
+if (!existsSync("/usr/bin/bwrap"))
+  console.log(
+    process.env.RUNNER_PORTABLE === "on"
+      ? "bwrap unavailable, portable mode skips host isolation"
+      : "bwrap unavailable, boxed harnesses will not start"
+  )
+delete process.env.LISTEN_PID
+delete process.env.LISTEN_FDS
+delete process.env.LISTEN_FDNAMES
+
+const team = createTeamHandle(process.env, config.team)
+const board = new RunnerBoard(team, {
+  profile: config.profile,
+  claims: cliClaims(config.boardCli),
+})
+
+const transcripts = new Transcripts({
+  push: config.endpoint.output === "push",
+  dir: config.logDir,
+  sink:
+    config.transcripts?.kind === "blob"
+      ? blobSink(config.transcripts.token)
+      : config.transcripts?.kind === "dir"
+        ? dirSink(config.transcripts.dir)
+        : null,
+  labelReply: (id, labels) => board.labelMessage(id, labels),
+  log: (line) => console.log(line),
+})
+if (!transcripts.configured)
+  console.log(
+    "transcripts: no store configured (RUNNER_BLOB_TOKEN); finished logs stay on this machine"
+  )
+
+// Match the launch boundary, keeping runner credentials out of metadata probes.
+const probeEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !key.startsWith("RUNNER_"))
+)
+const claude = claudeAdapter({
+  paid: config.endpoint.claudeCents
+    ? {
+        key: process.env.RUNNER_CLAUDE_API_KEY!.trim(),
+        cents: config.endpoint.claudeCents,
+      }
+    : undefined,
+  command: config.claudeCommand,
+  model: config.claudeModel,
+})
+const codex = codexAdapter({
+  command: config.codexCommand,
+  model: config.codexModel,
+})
+const antigravity = antigravityAdapter({
+  command: config.antigravityCommand,
+  model: config.antigravityModel,
+})
+claude.models = () =>
+  claudeModels(config.claudeCommand, claude.env(probeEnv), config.claudeModel)
+codex.models = () =>
+  codexModels(config.codexCommand, codex.env(probeEnv), config.codexModel)
+antigravity.models = () =>
+  antigravityModels(
+    config.antigravityCommand,
+    antigravity.env(probeEnv),
+    config.antigravityModel
+  )
+// Other machines over SSH and containers (AB-158): one executor each, the CLIs there by plain name.
+const executors: Record<string, Executor> = Object.fromEntries(
+  config.remotes.map((remote) => [
+    remote.endpoint.environment,
+    "ssh" in remote
+      ? sshExecutor(remote.ssh, { env: process.env })
+      : dockerExecutor(remote.docker, { env: process.env }),
+  ])
+)
+const remoteAdapters = [
+  claudeAdapter({ command: "claude", model: config.claudeModel }),
+  codexAdapter({ command: "codex", model: config.codexModel }),
+  grokAdapter(),
+  antigravityAdapter({ command: "agy", model: config.antigravityModel }),
+]
+// Another machine reports its own models, asked over SSH; a container's are its image's,
+// which the machine's own catalog stands in for, as the Sandbox's does.
+const discoverEndpoint = Object.fromEntries(
+  config.remotes.flatMap((remote) => {
+    if (!("ssh" in remote)) return []
+    const via = sshVia(remote.ssh)
+    const discover = (harness: string) =>
+      harness === "claude"
+        ? claudeModels("claude", probeEnv, config.claudeModel, via)
+        : harness === "codex"
+          ? codexModels("codex", probeEnv, config.codexModel, via)
+          : harness === "antigravity"
+            ? antigravityModels("agy", probeEnv, config.antigravityModel, via)
+            : Promise.resolve({})
+    return [[remote.endpoint.environment, discover]]
+  })
+)
+const runner = new Runner({
+  executors,
+  remoteAdapters,
+  discoverEndpoint,
+  endpoint: config.endpoint,
+  endpoints: config.endpoints,
+  reservePaid: async (harness, environment) => {
+    const endpoint = findEndpoint({ endpoints: config.endpoints }, environment)
+    if (!endpoint) return false
+    const price = billing(endpoint, harness)
+    if (price.billing === "subscription") return true
+    // Paid with no budget declared: refused, never run free (AB-152).
+    const { cents } = price
+    if (!cents) return false
+    if (config.transcripts?.kind !== "blob") return false
+    const { capCents } = readRegistry(
+      await board.registryRoots(),
+      config.machine,
+      config.appPrincipal,
+      config.team
+    )
+    return reserve(spendStore(config.transcripts.token), capCents, cents)
+  },
+  board,
+  readCodexUsage: () => readCodexUsage(config.codexCommand, probeEnv),
+  machine: config.machine,
+  adapters: [claude, codex, grokAdapter(), antigravity],
+  sandbox: config.sandbox
+    ? {
+        host: new SandboxHost(config.sandbox),
+        // The CLIs on the box's PATH; Claude on the owner's login, never the home endpoint's paid key.
+        adapters: [
+          claudeAdapter({
+            command: "claude",
+            model: config.claudeModel,
+          }),
+          // The box's own `codex`, whatever path this machine uses.
+          codexAdapter({ command: "codex", model: config.codexModel }),
+        ],
+        recordTime:
+          config.transcripts?.kind === "blob"
+            ? (time) =>
+                addSandboxTime(
+                  monthStore((config.transcripts as { token: string }).token),
+                  time
+                )
+            : undefined,
+      }
+    : undefined,
+  harnesses: config.harnesses,
+  appPrincipal: config.appPrincipal,
+  team: config.team,
+  acceptOwnUser: config.acceptOwnUser,
+  logDir: config.logDir,
+  reposDir: config.reposDir,
+  leaseSeconds: 3600,
+  renewMs: 15 * 60_000,
+  idleMs: config.idleMinutes * 60_000,
+  killGraceMs: 10_000,
+  prepareWorktree: (plan) => prepareWorktree(plan),
+  // AB-86: containers a run started, and the package store, are tidied too.
+  // Bounded, so a hung daemon or store can't hold up a run's finish or new runs (AB-86).
+  docker: execWithTimeout(2 * 60_000),
+  pruneStore: () =>
+    execFile("pnpm", ["store", "prune"], {
+      timeoutMs: DEFAULT_PRUNE_TIMEOUT_MS,
+    }),
+  transcripts,
+  // AB-116: whether a review's PR is still open, for the WIP limit.
+  prOpen: ghPrOpen(process.env),
+  log: (line) => console.log(line),
+})
+
+let web: RunningWebServer | null = null
+if (config.web) {
+  web = await startRunnerServer(config.web.listen, {
+    machine: config.machine,
+    version: RUNNER_VERSION,
+    logDir: config.logDir,
+    reposDir: config.reposDir,
+    boardOrigin: config.web.boardOrigin,
+    state: () => runner.state(),
+    controlLogin: process.env.RUNNER_CONTROL_LOGIN?.trim().toLowerCase(),
+    control: (id, input) => runner.control(id, input),
+    activeLog: (runId) => runner.activeLog(runId),
+    log: (line) => console.log(line),
+  })
+  const where =
+    config.web.listen.kind === "systemd"
+      ? `systemd socket (fd ${config.web.listen.fd})`
+      : `127.0.0.1:${web.port}`
+  console.log(`web server listening on ${where} for ${config.web.boardOrigin}`)
+}
+
+// Shutting down (AB-78). SIGTERM (`systemctl stop`/`restart`) and SIGINT drain:
+// no new run starts, and the runs going end their own way before the runner
+// exits. SIGUSR2 (`runner/scripts/restart --now`), a second SIGINT, or a
+// machine shutdown stop the runs at once instead, settling them on the board.
+let exiting: Promise<void> | null = null
+function exit(work: Promise<void>) {
+  exiting ??= work.then(
+    () => process.exit(0),
+    (error) => {
+      console.error(error)
+      process.exit(1)
+    }
+  )
+}
+function stopNow(why: string, reason = "the runner was stopped at once") {
+  console.log(`${why}: stopping runs now and settling them on the board`)
+  // During a drain this ends its runs, the drain resolves, and its own exit follows.
+  exit(runner.stop(reason).then(() => web?.close()))
+}
+let draining = false
+async function drainThenExit(signal: string) {
+  if (config.graceMs) {
+    const grace = config.graceMs
+    setTimeout(
+      () => stopNow("drain deadline"),
+      Math.max(0, grace - 15000)
+    ).unref()
+    setTimeout(() => process.exit(1), grace).unref()
+  }
+  const drain = runner.drain()
+  if (await machineShuttingDown())
+    return stopNow(`${signal} (machine shutting down)`, "the machine shut down")
+  console.log(`${signal}: draining, the runner exits once its runs end`)
+  exit(drain.then(() => runner.stop()).then(() => web?.close()))
+}
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (!draining) {
+      draining = true
+      void drainThenExit(signal)
+    } else if (signal === "SIGINT") stopNow("second SIGINT")
+  })
+}
+process.on("SIGUSR2", () => stopNow("SIGUSR2"))
+
+console.log(`agent-board runner on ${config.machine} as ${config.profile}`)
+if (config.healthPort)
+  createServer((request, response) => {
+    response.writeHead(request.url === "/health" ? 200 : 404).end()
+  }).listen(config.healthPort, "127.0.0.1")
+await runner.start()

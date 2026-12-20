@@ -1,0 +1,180 @@
+/**
+ * Board records for runs (DESIGN §14.4): the task root's `run` label, and the
+ * labels of the run request, run status and session replies. Plain shapes with
+ * no board import, shared by the app (AB-67) and the runner (`runner/`, AB-64).
+ */
+
+/** `r_` and 10 lowercase hex characters, minted by the app (`r_3fa9c1d2e4`). */
+export const RUN_ID = /^r_[0-9a-f]{10}$/
+
+/** A machine name from Settings: letters, digits, hyphens. */
+export const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/
+
+/** A harness name as AGENTS.md's table lists it (`claude`, `codex`, …). */
+export const HARNESS_NAME = /^[a-z][a-z0-9-]{0,31}$/
+
+export const RUN_STATES = [
+  "requested",
+  /** Held by the runner behind a task in flight in the same area (AB-116). */
+  "queued",
+  "running",
+  "waiting",
+  "limited",
+  "finished",
+  "failed",
+  "stopped",
+  "cancelled",
+] as const
+export type RunState = (typeof RUN_STATES)[number]
+
+/** What the task root's `run` label says: the latest run only. */
+export type RunLabel = {
+  state: RunState
+  machine: string
+  harness: string
+  run: string
+}
+
+/** `running:linux1/claude:r_3fa9c1d2e4`, or null when it isn't one. */
+export function parseRunLabel(value: string | undefined): RunLabel | null {
+  const match = /^([a-z]+):([^/:]+)\/([^/:]+):([^:]+)$/.exec(value ?? "")
+  if (!match) return null
+  const [, state, machine, harness, run] = match
+  if (!(RUN_STATES as readonly string[]).includes(state)) return null
+  if (!MACHINE_NAME.test(machine) || !HARNESS_NAME.test(harness)) return null
+  if (!RUN_ID.test(run)) return null
+  return { state: state as RunState, machine, harness, run }
+}
+
+export function formatRunLabel(label: RunLabel): string {
+  return `${label.state}:${label.machine}/${label.harness}:${label.run}`
+}
+
+const RUN_MODES = ["implement", "review"] as const
+export type RunMode = (typeof RUN_MODES)[number]
+
+/** A `kind=run` request reply's labels, checked. Who wrote it is checked apart. */
+export type RunRequest = {
+  choice?: import("./models.ts").Choice
+  profile?: string
+  run: string
+  machine: string
+  harness: string
+  mode: RunMode
+  /** An admin's Start anyway (`override=area`, AB-116): start even when the area is busy. */
+  override?: boolean
+  /** Which of the machine's endpoints runs it (AB-152); unset, the machine's own. */
+  environment?: string
+}
+
+/** An endpoint's environment name, as `declaration` takes it. */
+export const ENVIRONMENT_NAME = /^[a-zA-Z0-9_-]{1,40}$/
+
+/** The label value an admin's Start anyway writes on a request (AB-116). */
+export const AREA_OVERRIDE = "area"
+
+/** The request a reply's labels make, or why they make none. */
+export function parseRunRequest(
+  labels: Record<string, string> | undefined
+): { ok: true; request: RunRequest } | { ok: false; problem: string } {
+  const l = labels ?? {}
+  if (l.kind !== "run") return { ok: false, problem: "not a run request" }
+  if (!RUN_ID.test(l.run ?? ""))
+    return { ok: false, problem: `run="${l.run ?? ""}" isn't a run id` }
+  if (!MACHINE_NAME.test(l.machine ?? ""))
+    return { ok: false, problem: `machine="${l.machine ?? ""}" is malformed` }
+  if (!HARNESS_NAME.test(l.harness ?? ""))
+    return { ok: false, problem: `harness="${l.harness ?? ""}" is malformed` }
+  if (l.profile !== undefined && !HARNESS_NAME.test(l.profile))
+    return { ok: false, problem: "Invalid profile name" }
+  if (l.environment !== undefined && !ENVIRONMENT_NAME.test(l.environment))
+    return { ok: false, problem: `environment="${l.environment}" is malformed` }
+  const mode = l.mode ?? "implement"
+  if (!(RUN_MODES as readonly string[]).includes(mode))
+    return { ok: false, problem: `mode="${mode}" isn't implement or review` }
+  return {
+    ok: true,
+    request: {
+      run: l.run,
+      ...(l.profile ? { profile: l.profile } : {}),
+      machine: l.machine,
+      harness: l.harness,
+      ...(l.model !== undefined || l.effort !== undefined
+        ? { choice: { model: l.model ?? "", effort: l.effort ?? "" } }
+        : {}),
+      mode: mode as RunMode,
+      ...(l.override === AREA_OVERRIDE ? { override: true } : {}),
+      ...(l.environment ? { environment: l.environment } : {}),
+    },
+  }
+}
+
+export const RUN_STATUSES = [
+  "queued",
+  "started",
+  "waiting",
+  "usage-limit",
+  "resumed",
+  "stopped",
+  "cancelled",
+  "refused",
+] as const
+export type RunStatus = (typeof RUN_STATUSES)[number]
+
+/**
+ * A `kind=run-status` reply's labels: 3 (D37), and for `queued` a fourth,
+ * `behind`, the key (or id) of the task in flight it waits on (AB-116).
+ */
+export function runStatusLabels(
+  run: string,
+  status: RunStatus,
+  behind?: string
+): Record<string, string> {
+  return {
+    kind: "run-status",
+    run,
+    status,
+    ...(status === "queued" && behind ? { behind } : {}),
+  }
+}
+
+export const SESSION_STATUSES = [
+  "finished",
+  "failed",
+  "stopped",
+  "cancelled",
+] as const
+export type SessionStatus = (typeof SESSION_STATUSES)[number]
+
+export type SessionRecord = {
+  choice?: import("./models.ts").Choice
+  run: string
+  machine: string
+  harness: string
+  status: SessionStatus
+  /** The CLI's exit code; null when it never started or a signal ended it (`exit=none`). */
+  exit: number | null
+  /** Whole seconds. */
+  durationSeconds: number
+  /** `/sessions/<task or chat id>/<run id>`, once the transcript is uploaded (AB-69, D63). */
+  transcript?: string
+}
+
+/** A `kind=session` reply's labels: 10 at most (D37). */
+export function sessionLabels(record: SessionRecord): Record<string, string> {
+  return {
+    kind: "session",
+    ...(record.choice
+      ? { model: record.choice.model, effort: record.choice.effort }
+      : {}),
+    run: record.run,
+    machine: record.machine,
+    harness: record.harness,
+    status: record.status,
+    exit: record.exit === null ? "none" : String(record.exit),
+    duration: String(Math.max(0, Math.round(record.durationSeconds))),
+    ...(record.transcript ? { transcript: record.transcript } : {}),
+  }
+}
+
+export const CHAT_CHANNEL = "agent-board/sessions"

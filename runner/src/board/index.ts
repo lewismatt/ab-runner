@@ -1,0 +1,285 @@
+/**
+ * The runner's board adapter (DESIGN §14.2, D40): with `lib/board/`, the only
+ * place that imports `@vercel/board` (ground rule 3). Everything the runner
+ * reads from or writes to the board goes through `RunnerBoard`.
+ *
+ * Where the handle points:
+ * - Installed on a home machine: the team board, with the agent user's
+ *   own `vercel login`.
+ * - With `BOARD_URL` set: that board, which must be on loopback (a
+ *   `pnpm board:local` board for runner development). Never the team board
+ *   from development (ground rule 4).
+ * - Tests: `createMemoryRunnerBoard()` from `./testing.ts`.
+ *
+ * It never runs on Vercel: `createTeamHandle` refuses when `VERCEL` is set.
+ */
+import type { Env } from "../exec"
+import { isLoopbackHttpUrl } from "../loopback"
+import { declarationsText } from "@agent-board/protocol/runs/endpoints"
+import { board, BoardError, type Board, type MessageView } from "@vercel/board"
+import type { Claims } from "./claims"
+
+export type { MessageView, TaskView } from "@vercel/board"
+export { cliClaims, sdkClaims, type Claims, type ClaimOutcome } from "./claims"
+
+export const REGISTRY_CHANNEL = "agent-board/projects"
+
+export class RunnerConfigError extends Error {
+  override name = "RunnerConfigError"
+}
+
+/**
+ * The SDK handle for this machine. Refuses to run on Vercel, and refuses a
+ * `BOARD_URL` that isn't on loopback, so development never reaches the team
+ * board by accident.
+ */
+export function createTeamHandle(env: Env, team: string): Board {
+  if (env.VERCEL) {
+    throw new RunnerConfigError(
+      "The runner never runs on Vercel (DESIGN §14.1): VERCEL is set."
+    )
+  }
+  const url = env.BOARD_URL?.trim()
+  if (url) {
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new RunnerConfigError(`BOARD_URL="${url}" isn't a URL.`)
+    }
+    if (!isLoopbackHttpUrl(parsed)) {
+      throw new RunnerConfigError(
+        `BOARD_URL must point to a local board over HTTP or HTTPS (127.0.0.1, localhost, or [::1]). Unset it to use the ${team} team board.`
+      )
+    }
+    return board()
+  }
+  return board({ team })
+}
+
+/** Is this error the board's `code`? */
+export function isBoardError(error: unknown, code: string): boolean {
+  return error instanceof BoardError && error.code === code
+}
+
+export type ThreadRead = { message: MessageView; replies: MessageView[] }
+
+/** Who wrote a message: the principal and the profile it wrote as. */
+export type Author = { principal: string; profile: string | null }
+
+/**
+ * Who wrote `message`, the same way on every backend. Vercel's board records
+ * a profile beside its principal (`vercel:user:u_1` + `claude`); a local board
+ * makes the profile part of the principal (`board:client:claude`), which this
+ * reads as `board:client` + `claude`. Only local boards, served or in memory,
+ * write `board:` principals.
+ */
+export function authorOf(message: Pick<MessageView, "by">): Author {
+  const { principal, profile } = message.by
+  const local = /^(board:client):([A-Za-z][A-Za-z0-9_-]*)$/.exec(principal)
+  if (local && !profile) return { principal: local[1], profile: local[2] }
+  return { principal, profile: profile ?? null }
+}
+
+/**
+ * Does a claim's actor name `profile`? Vercel's board writes
+ * `vercel:user:u_1+claude`; a local board, `board:client:claude`.
+ */
+export function claimedAs(actor: string | undefined, profile: string): boolean {
+  if (!actor) return false
+  const p = profile.toLowerCase()
+  const a = actor.toLowerCase()
+  return a.endsWith(`+${p}`) || a.endsWith(`:${p}`)
+}
+
+export type RunnerBoardOptions = {
+  /** The runner's own profile (`runner-linux1`): status and session replies, the `run` label. */
+  profile: string
+  /** Claims as the harness, shared with the harness's own CLI (see `./claims.ts`). */
+  claims: Claims
+}
+
+/** The handful of board calls the runner makes. */
+export class RunnerBoard {
+  readonly claims: Claims
+  readonly profile: string
+  private readonly team: Board
+  private readonly self: Board
+
+  constructor(team: Board, options: RunnerBoardOptions) {
+    this.team = team
+    this.self = team.as(options.profile)
+    this.profile = options.profile
+    this.claims = options.claims
+  }
+
+  /** Every live root in the registry channel (projects, config, machines), all pages. */
+  async registryRoots(): Promise<MessageView[]> {
+    return this.channelRoots(REGISTRY_CHANNEL)
+  }
+  async channelRoots(channel: string): Promise<MessageView[]> {
+    const roots: MessageView[] = []
+    let before: string | undefined
+    for (;;) {
+      const page = await this.team.threads({
+        channel,
+        limit: 100,
+        ...(before ? { before } : {}),
+      })
+      roots.push(...page.threads.map((t) => t.message))
+      if (!page.older || page.threads.length === 0)
+        return roots.filter((r) => !r.deleted)
+      before = page.older
+    }
+  }
+
+  /**
+   * A whole thread: its root and every reply, oldest first. A bare read
+   * answers only the newest 200 replies, and `after` takes a message id of
+   * this thread (the page cursor is opaque and refused there, AB-133), so
+   * walk forward from the root by last reply id.
+   */
+  async thread(id: string): Promise<ThreadRead> {
+    const replies: MessageView[] = []
+    let after = id
+    let root: MessageView | undefined
+    for (;;) {
+      const page = await this.team.thread(id, { limit: 200, after })
+      root = page.message
+      replies.push(...page.replies)
+      if (page.replies.length < 200) break
+      after = page.replies.at(-1)!.id
+    }
+    return { message: root, replies }
+  }
+
+  /** Open tasks in a channel (`agent-board/work`), every page. */
+  async openTasks(channel: string): Promise<MessageView[]> {
+    const roots: MessageView[] = []
+    let after: string | undefined
+    for (;;) {
+      const page = await this.team.tasks.list({
+        channel,
+        state: "open",
+        limit: 100,
+        ...(after ? { after } : {}),
+      })
+      roots.push(...page.tasks.map((t) => t.message))
+      if (page.tasks.length < 100 || !page.cursor) return roots
+      after = page.cursor
+    }
+  }
+
+  /** The feed's head, to follow from without a gap after a startup scan. */
+  async head(signal?: AbortSignal): Promise<string> {
+    return (await this.team.poll({ all: false, last: 1 }, signal)).cursor
+  }
+
+  /**
+   * Run request replies for `machine` as they're posted, from `after`. The
+   * SDK long-polls and backs off on failures (D21); abort `signal` to stop.
+   */
+  async *runRequests(
+    machine: string,
+    after: string,
+    signal: AbortSignal
+  ): AsyncGenerator<{ cursor: string; message: MessageView }> {
+    const feed = this.team.events(
+      { label: { kind: "run", machine }, after },
+      { signal }
+    )
+    for await (const event of feed) {
+      if (event.type !== "message.posted" || !event.message) continue
+      if (event.message.re === null) continue
+      yield { cursor: event.cursor, message: event.message }
+    }
+  }
+
+  /** A reply as the runner's own profile. */
+  async reply(
+    id: string,
+    text: string,
+    labels: Record<string, string>
+  ): Promise<MessageView> {
+    return this.self.reply(id, { text, labels })
+  }
+
+  /** Adds labels to a message as the runner's own profile: `transcript` on its session reply (AB-69). */
+  async labelMessage(id: string, set: Record<string, string>): Promise<void> {
+    await this.self.label(id, { set })
+  }
+
+  /**
+   * Sets one label as the runner's own profile, only while it still says
+   * `expected` (null: unset). Answers false when someone changed it first,
+   * such as a newer run request replacing the `run` label.
+   */
+  async labelIf(
+    id: string,
+    key: string,
+    value: string,
+    expected: string | null
+  ): Promise<boolean> {
+    try {
+      await this.self.label(id, {
+        set: { [key]: value },
+        if: { [key]: expected },
+      })
+      return true
+    } catch (error) {
+      if (isBoardError(error, "label_conflict")) return false
+      throw error
+    }
+  }
+
+  /** Sets and clears labels as `harness`: `wip` and `wip-until` are the harness's (skill §4). */
+  async labelAs(
+    harness: string,
+    id: string,
+    set: Record<string, string>,
+    unset: string[] = [],
+    expected?: Record<string, string | null>
+  ): Promise<void> {
+    await this.team.as(harness).label(id, {
+      ...(Object.keys(set).length > 0 ? { set } : {}),
+      ...(unset.length > 0 ? { unset } : {}),
+      ...(expected ? { if: expected } : {}),
+    })
+  }
+
+  /**
+   * Updates this machine's heartbeat labels (`seen`, `free`, `runner`, and
+   * `models-<harness>` when given) on its
+   * `kind=machine` thread in `agent-board/projects` (DESIGN §14.9, AB-66).
+   */
+  async heartbeat(
+    threadId: string,
+    machine: string,
+    beat: {
+      seen: string
+      free: number
+      runner: string
+      endpoints?: import("@agent-board/protocol/runs/endpoints").Endpoint[]
+      models?: Record<string, string>
+    }
+  ): Promise<boolean> {
+    try {
+      await this.self.label(threadId, {
+        set: {
+          seen: beat.seen,
+          free: String(beat.free),
+          runner: beat.runner,
+          ...beat.models,
+          ...(beat.endpoints?.length
+            ? { endpoint: declarationsText(beat.endpoints) }
+            : {}),
+        },
+        if: { kind: "machine", machine },
+      })
+      return true
+    } catch (error) {
+      if (isBoardError(error, "label_conflict")) return false
+      throw error
+    }
+  }
+}
