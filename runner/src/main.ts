@@ -31,6 +31,7 @@ import {
   formatEnvironmentReport,
   harnessesArg,
   RUNNER_CHECKOUT,
+  sandboxTimeWarning,
 } from "./check"
 import { ghPrOpen } from "./github"
 import { DEFAULT_PRUNE_TIMEOUT_MS, Runner, RUNNER_VERSION } from "./runner"
@@ -91,6 +92,8 @@ if (!transcripts.configured)
   console.log(
     "transcripts: no store configured (RUNNER_BLOB_TOKEN); finished logs stay on this machine"
   )
+const sandboxWarning = sandboxTimeWarning(process.env)
+if (sandboxWarning) console.log(`warning: ${sandboxWarning}`)
 
 // Match the launch boundary, keeping runner credentials out of metadata probes.
 const probeEnv = Object.fromEntries(

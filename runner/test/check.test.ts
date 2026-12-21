@@ -6,6 +6,7 @@ import {
   checkEnvironment,
   formatEnvironmentReport,
   harnessesArg,
+  sandboxTimeWarning,
 } from "../src/check"
 
 function allOk() {
@@ -285,7 +286,10 @@ describe("the runner's own checkout (decision AB-139)", () => {
     expect(inside.ok).toBe(false)
     const result = inside.results.find((r) => r.name === "checkout")!
     expect(result.status).toBe("missing")
-    expect(result.fix).toContain("~/ab-runner")
+    expect(result.fix).toContain("Install the release")
+    expect(result.fix).toContain('README, "Install"')
+    expect(result.fix).toContain("outside RUNNER_REPOS_DIR")
+    expect(result.fix).not.toContain("Clone agent-board")
 
     // RUNNER_REPOS_DIR decides, and a sibling with a shared prefix is outside.
     expect(
@@ -293,5 +297,55 @@ describe("the runner's own checkout (decision AB-139)", () => {
         .ok
     ).toBe(false)
     expect((await at("/home/agent/repos-runner/agent-board")).ok).toBe(true)
+  })
+})
+
+describe("Sandbox time recording (ABR-03)", () => {
+  it("warns only when Sandboxes are on without a Blob token", () => {
+    expect(sandboxTimeWarning({})).toBeNull()
+    expect(sandboxTimeWarning({ RUNNER_SANDBOX: "off" })).toBeNull()
+    expect(
+      sandboxTimeWarning({
+        RUNNER_SANDBOX: "on",
+        RUNNER_BLOB_TOKEN: "vercel_blob_rw_x",
+      })
+    ).toBeNull()
+    expect(sandboxTimeWarning({ RUNNER_SANDBOX: "on" })).toContain(
+      "Sandbox time won't be recorded for Settings"
+    )
+    expect(
+      sandboxTimeWarning({ RUNNER_SANDBOX: "on", RUNNER_BLOB_TOKEN: "  " })
+    ).toContain("RUNNER_BLOB_TOKEN")
+  })
+
+  it("--check reports the warning without failing, and stays quiet otherwise", async () => {
+    const warned = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_SANDBOX: "on" },
+      okDeps
+    )
+    expect(warned.ok).toBe(true)
+    const result = warned.results.find((r) => r.name === "sandbox-time")!
+    expect(result).toMatchObject({ status: "optional", required: false })
+    expect(result.message).toContain("won't be recorded for Settings")
+    expect(result.fix).toContain("RUNNER_BLOB_TOKEN")
+    expect(formatEnvironmentReport(warned)).toContain("sandbox-time")
+
+    const recorded = await checkEnvironment(
+      {
+        HOME: "/home/agent",
+        RUNNER_SANDBOX: "on",
+        RUNNER_BLOB_TOKEN: "vercel_blob_rw_secret",
+      },
+      okDeps
+    )
+    expect(
+      recorded.results.find((r) => r.name === "sandbox-time")?.status
+    ).toBe("ok")
+    expect(formatEnvironmentReport(recorded)).not.toContain(
+      "vercel_blob_rw_secret"
+    )
+
+    const off = await checkEnvironment({ HOME: "/home/agent" }, okDeps)
+    expect(off.results.map((r) => r.name)).not.toContain("sandbox-time")
   })
 })
