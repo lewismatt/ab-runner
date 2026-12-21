@@ -11,6 +11,11 @@ it to another machine over SSH, start it in a Docker container, or spawn a
 Vercel Sandbox, each with the context, credentials and environment that run
 needs.
 
+To drive the runner from your own board, CLI, or custom UI, read the
+[control-plane interface](docs/interface.md) (includes a worked minimal
+example). To have a coding agent set up and wire a runner end to end, use
+[`skills/wire-ab-runner/SKILL.md`](skills/wire-ab-runner/SKILL.md).
+
 Licensed under [Apache-2.0](LICENSE).
 
 ## What is here
@@ -19,7 +24,8 @@ Licensed under [Apache-2.0](LICENSE).
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runner/`            | The daemon (`@ab-runner/runner`): it follows the board, claims, runs and records                                                                                         |
 | `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share (run requests, run labels, settings, endpoints, model catalogs, agent profiles, handoffs and tasks) |
-| `skills/`            | Instructions the runner gives an agent profile, such as the board orchestrator                                                                                              |
+| `docs/interface.md`  | The control-plane interface: records, ownership, trust rules, heartbeat, output/transcripts, compatibility rules and a worked example                                       |
+| `skills/`            | Agent skills: `board-orchestrator` (run profile instructions) and `wire-ab-runner` (end-to-end setup and troubleshooting)                                                   |
 | `compose.yaml`       | The default Docker install, with `.env.example` beside it                                                                                                                    |
 
 The board app itself is a separate, private Next.js app. Anything that writes the
