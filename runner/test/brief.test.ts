@@ -296,6 +296,20 @@ describe("the run brief", () => {
     }
   )
 
+  boardTest(
+    "board rules in a repo with pnpm task: one line",
+    async ({ team }) => {
+      const id = await minimal(team)
+      const brief = buildRunPrompt(
+        (await load(team, id)).task,
+        project,
+        context
+      )
+      expect(brief).toContain("**Never pick a task key:**")
+      expect(brief).not.toContain("## Board rules")
+    }
+  )
+
   boardTest("quotes an odd tools path", async ({ team }) => {
     const id = await minimal(team)
     const brief = buildRunPrompt((await load(team, id)).task, project, {

@@ -234,6 +234,9 @@ function boardRules(
   scripts: boolean,
   tools: PromptContext["tools"]
 ): string {
+  // This repo has `pnpm task` and its own skill says how: one line is enough.
+  if (scripts && !tools)
+    return "**Never pick a task key:** file follow-up work with `pnpm task` (the skill's §5); it picks the key."
   const lines = [
     "## Board rules",
     "",
@@ -253,10 +256,6 @@ function boardRules(
   } else if (tools && "error" in tools) {
     lines.push(
       `- **The board tools aren't available for this run** (${oneLine(tools.error).slice(0, 200)}): don't file tasks or log nits. Describe follow-up work in your handoff's Next, for a person to file.`
-    )
-  } else if (scripts) {
-    lines.push(
-      `- **File follow-up work** with \`pnpm task --team --as ${h} --title … --area … --files …\` (\`--parent\` or \`--idea\`); it picks the key.`
     )
   } else {
     lines.push(
