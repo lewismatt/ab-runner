@@ -14,6 +14,7 @@ import {
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { stripVTControlCharacters } from "node:util"
 import {
   canReview,
   isLiveRun,
@@ -771,6 +772,17 @@ export class Runner {
   private catalog: Catalog = {}
   /** Catalogs of endpoints with CLIs of their own, by endpoint name (AB-158). */
   private endpointCatalogs: Record<string, Catalog> = {}
+  private discoveryFailed(target: string, error: unknown): Models {
+    const message = error instanceof Error ? error.message : String(error)
+    const detail = maskText(stripVTControlCharacters(message))
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .trim()
+    this.log(
+      `Model discovery failed for ${target}: ${detail.slice(0, 500) || "No error details"}`
+    )
+    return {}
+  }
+
   private async discover(registry: RunnerRegistry) {
     const enabled = this.enabledHarnesses(registry)
     await Promise.all(
@@ -778,10 +790,9 @@ export class Runner {
         if (!adapter.models) return
         const name = adapter.name
         this.catalog[name] = enabled.includes(name)
-          ? await adapter.models().catch(() => {
-              this.log("Model discovery failed for " + name)
-              return {}
-            })
+          ? await adapter
+              .models()
+              .catch((error) => this.discoveryFailed(name, error))
           : {}
       })
     )
@@ -793,10 +804,9 @@ export class Runner {
       for (const harness of enabled) {
         if (!this.options.remoteAdapters?.some((a) => a.name === harness))
           continue
-        catalog[harness] = await discover(harness).catch(() => {
-          this.log(`Model discovery failed for ${harness} on ${name}`)
-          return {}
-        })
+        catalog[harness] = await discover(harness).catch((error) =>
+          this.discoveryFailed(`${harness} on ${name}`, error)
+        )
       }
       this.endpointCatalogs[name] = catalog
     }

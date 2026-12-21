@@ -2,6 +2,8 @@ import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { antigravityAdapter } from "../src/harness/antigravity"
+import { claudeAdapter } from "../src/harness/claude"
+import { codexAdapter } from "../src/harness/codex"
 import {
   ADMIN,
   MACHINE,
@@ -169,6 +171,48 @@ describe("which requests run, and when", () => {
           "gemini-4-neon:low,high"
         )
       })
+    } finally {
+      await w.runner.stop()
+      await following
+    }
+  })
+
+  it("logs masked diagnostics for failed local and SSH catalog probes", async () => {
+    const adapters = [claudeAdapter(), codexAdapter(), antigravityAdapter()]
+    const logs: string[] = []
+    const token = `sk-ant-${"a".repeat(28)}`
+    for (const adapter of adapters)
+      adapter.models = async () => {
+        throw new Error(
+          `\x1b[31mProbe denied\x1b[0m\nAuthorization: Bearer ${token}`
+        )
+      }
+    const w = await setup({
+      mode: "exit",
+      slots: 2,
+      runner: {
+        adapters,
+        harnesses: adapters.map((adapter) => adapter.name),
+        remoteAdapters: [adapters[0]],
+        discoverEndpoint: {
+          remote: async () => {
+            throw new Error("Connection refused")
+          },
+        },
+        log: (line) => logs.push(line),
+      },
+    })
+    const following = w.runner.start()
+    try {
+      await until(async () =>
+        logs.includes(
+          "Model discovery failed for claude on remote: Connection refused"
+        )
+      )
+      for (const adapter of adapters)
+        expect(logs).toContain(
+          `Model discovery failed for ${adapter.name}: Probe denied Authorization: Bearer [masked]`
+        )
     } finally {
       await w.runner.stop()
       await following
