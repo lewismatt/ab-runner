@@ -25,6 +25,7 @@ function through(
 
 const MODEL_LABEL_LIMIT = 256
 const STDERR_LIMIT = 2048
+const EXIT_DRAIN_MS = 1000
 
 function probeError(reason: string, stderr: string) {
   const detail = stderr.slice(0, STDERR_LIMIT).trim()
@@ -72,8 +73,22 @@ async function query(
     code: number | null
     signal: NodeJS.Signals | null
   }>()
+  let drain: NodeJS.Timeout | undefined
+  // A descendant can keep stdio pipes open after the probe exits; bound the
+  // drain so discovery cannot stall heartbeats past its timeout.
+  const onExit = () => {
+    drain = setTimeout(() => {
+      lines.close()
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.stderr.destroy()
+    }, EXIT_DRAIN_MS)
+    drain.unref()
+  }
+  child.once("exit", onExit)
   // On failure, wait until stderr has drained as well as stdout.
   child.once("close", (code, signal) => {
+    clearTimeout(drain)
     lines.close()
     close({ code, signal })
   })
@@ -97,7 +112,12 @@ async function query(
       throw new Error("Invalid JSON in model discovery output")
     throw error
   } finally {
+    child.off("exit", onExit)
+    clearTimeout(drain)
+    lines.close()
     child.stdin.end()
+    child.stdout.destroy()
+    child.stderr.destroy()
     child.kill()
   }
 }

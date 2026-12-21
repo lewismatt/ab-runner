@@ -136,6 +136,37 @@ it("distinguishes a missing Claude executable from a response without models", a
   })
 })
 
+it.each([
+  ["stderr", "sleep 25 </dev/null >/dev/null &"],
+  ["all stdio", "sleep 25 &"],
+] as const)(
+  "does not wait for a descendant holding %s after the probe exits",
+  async (_held, background) => {
+    const dir = mkdtempSync(join(tmpdir(), "discover-models-linger-"))
+    const pidFile = join(dir, "sleep.pid")
+    try {
+      await withModelCli(
+        `${background}\necho $! > "$PID_FILE"\necho 'boom' >&2\nexit 7`,
+        async (command) => {
+          const started = Date.now()
+          await expect(
+            claudeModels(command, { PID_FILE: pidFile })
+          ).rejects.toThrow("Model probe exited with code 7: boom")
+          expect(Date.now() - started).toBeLessThan(5_000)
+        }
+      )
+    } finally {
+      try {
+        const pid = Number(readFileSync(pidFile, "utf8").trim())
+        if (pid > 0) process.kill(pid, "SIGKILL")
+      } catch {
+        // Already gone.
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+)
+
 it("discovers agy model families, retaining the preferred family within the board limit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-models-"))
   try {
