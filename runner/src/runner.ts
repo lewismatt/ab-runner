@@ -48,6 +48,7 @@ import { Slots } from "./slots"
 import { parseClaudeUsage, UsagePublisher } from "./usage"
 import type {
   AntigravityUsage,
+  ClaudeUsage,
   CodexUsage,
 } from "@ab-runner/protocol/runs/usage"
 import { sweepLeftovers, type LeftoverResult } from "./teardown"
@@ -102,6 +103,14 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   readCodexUsage?: () => Promise<CodexUsage>
   /** `agy usage --json`, when Antigravity is enabled on this machine (ABR-07). */
   readAntigravityUsage?: () => Promise<AntigravityUsage>
+  /**
+   * A one-turn Haiku call whose rate-limit event reports Claude's plan limits,
+   * when Claude is enabled on a subscription; at most once per
+   * `claudeUsageIntervalMs` (default an hour), and not while a run has
+   * reported within it (ABR-07).
+   */
+  readClaudeUsage?: () => Promise<ClaudeUsage>
+  claudeUsageIntervalMs?: number
   usageIntervalMs?: number
   /** Interval between periodic machine heartbeats (§14.9: 5 minutes). */
   heartbeatMs?: number
@@ -693,12 +702,29 @@ export class Runner {
     this.heartbeatWork = Promise.resolve().then(() => this.flushHeartbeats())
   }
 
-  /** Asks each enabled harness's own CLI for its limits; Claude's come from runs (D67). */
+  private lastClaudeProbe = 0
+  /** Claude's limits, when neither a run nor a probe reported them within the interval. */
+  private async probeClaude(read: () => Promise<ClaudeUsage>): Promise<void> {
+    const every = this.options.claudeUsageIntervalMs ?? 60 * 60_000
+    const now = this.now().getTime()
+    if (now - this.lastClaudeProbe < every) return
+    const seen = await this.usage.observedAt("claude")
+    if (seen && now - Date.parse(seen) < every) return
+    this.lastClaudeProbe = now
+    try {
+      await this.usage.update("claude", await read())
+    } catch {
+      this.log("Claude usage read failed")
+    }
+  }
+
+  /** Asks each enabled harness's own CLI for its limits (D67, ABR-07). */
   private updateUsage(): Promise<void> {
     if (this.usageWork) return this.usageWork
     if (!this.registry) return Promise.resolve()
     const enabled = this.enabledHarnesses(this.registry)
-    const { readCodexUsage, readAntigravityUsage } = this.options
+    const { readCodexUsage, readAntigravityUsage, readClaudeUsage } =
+      this.options
     const reads: Promise<void>[] = []
     if (readCodexUsage && enabled.includes("codex"))
       reads.push(
@@ -712,6 +738,8 @@ export class Runner {
           .then((value) => this.usage.update("antigravity", value))
           .catch(() => this.log("Antigravity usage read failed"))
       )
+    if (readClaudeUsage && enabled.includes("claude"))
+      reads.push(this.probeClaude(readClaudeUsage))
     if (!reads.length) return Promise.resolve()
     this.usageWork = Promise.all(reads)
       .then(() => {})

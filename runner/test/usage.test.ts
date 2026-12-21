@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -7,6 +7,7 @@ import {
   parseClaudeUsage,
   parseCodexUsage,
   readAntigravityUsage,
+  readClaudeUsage,
   readCodexUsage,
   UsagePublisher,
 } from "../src/usage"
@@ -158,6 +159,36 @@ console.log("\u001b[2m" + ${JSON.stringify(JSON.stringify(agy))} + "\u001b[0m")
     await expect(
       readAntigravityUsage(cli, { ...env, AGY_SIGNED_OUT: "1" })
     ).rejects.toThrow("Antigravity usage unavailable")
+  })
+  it("asks Claude for its limits with one tool-less Haiku turn in an empty folder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-usage-"))
+    const cli = join(dir, "claude")
+    const out = join(dir, "seen.json")
+    writeFileSync(
+      cli,
+      `#!/usr/bin/env node
+const fs = require("node:fs")
+fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ args: process.argv.slice(2), files: fs.readdirSync(process.cwd()), key: process.env.ANTHROPIC_API_KEY ?? null }))
+console.log(JSON.stringify({ type: "system", subtype: "init" }))
+if (!process.env.NO_EVENT) console.log(JSON.stringify(${JSON.stringify(claude)}))
+console.log(JSON.stringify({ type: "result", subtype: "success" }))
+`
+    )
+    chmodSync(cli, 0o755)
+    const env = { HOME: dir, PATH: process.env.PATH }
+    const usage = await readClaudeUsage(cli, env)
+    expect(usage).toMatchObject({ status: "allowed", utilization: 0.25 })
+    expect(JSON.stringify(usage)).not.toContain("secret")
+    const seen = JSON.parse(readFileSync(out, "utf8"))
+    expect(seen.args).toEqual(expect.arrayContaining(["--model", "haiku"]))
+    expect(seen.args).toEqual(
+      expect.arrayContaining(["--max-turns", "1", "--tools", ""])
+    )
+    expect(seen.args).toContain("--strict-mcp-config")
+    expect(seen.files).toEqual([])
+    await expect(
+      readClaudeUsage(cli, { ...env, NO_EVENT: "1" })
+    ).rejects.toThrow("Claude usage unavailable")
   })
   it("reads Claude's documented top-level utilization", () => {
     expect(

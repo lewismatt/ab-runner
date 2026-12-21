@@ -32,8 +32,10 @@ bubblewrap box.
 
 Usage limits for the Run dialog: the runner asks Codex's app server and
 Antigravity's `agy usage --json` (agy 1.5.22 or later) at startup, every five
-minutes and after runs. Claude Code has no such read outside a session, so its
-limits come from the rate-limit events of its own runs.
+minutes and after runs. Claude Code has no such read outside a session: its
+limits come from the rate-limit events of its runs and, when none reported in
+the last hour, from a one-turn Haiku call with no tools, which uses a little
+plan usage. A paid (API key) Claude endpoint is never probed.
 
 Endpoints, which an admin picks per run:
 

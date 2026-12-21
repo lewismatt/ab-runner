@@ -1,7 +1,8 @@
 import { execFile, spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { promisify, stripVTControlCharacters } from "node:util"
-import { homedir } from "node:os"
+import { mkdtempSync, rmSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { boxArgs, writableDirs } from "./harness/box"
 import { CODEX_KEY_VARS } from "./harness/codex"
@@ -166,6 +167,64 @@ export async function readAntigravityUsage(
     start >= 0 && parseAntigravityUsage(value, new Date().toISOString())
   if (usage) return usage
   throw new Error("Antigravity usage unavailable")
+}
+
+/**
+ * The smallest Claude Code call that reports plan limits (Matthew, Dec 21:
+ * hourly, on Haiku): one turn, no tools, MCP servers, skills or saved session,
+ * in an empty folder so no CLAUDE.md loads. Claude Code has no read of plan
+ * limits outside a session, so this spends a little plan usage; its own login
+ * is used, never read (ABR-07).
+ */
+export const CLAUDE_PROBE_ARGS = [
+  "-p",
+  "Reply with OK.",
+  "--model",
+  "haiku",
+  "--max-turns",
+  "1",
+  "--tools",
+  "",
+  "--strict-mcp-config",
+  "--disable-slash-commands",
+  "--no-session-persistence",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+] as const
+
+/** Runs the probe and keeps only its rate-limit event (`parseClaudeUsage`). */
+export async function readClaudeUsage(
+  command: string,
+  env: Env
+): Promise<ClaudeUsage> {
+  const cwd = mkdtempSync(join(tmpdir(), "claude-usage-"))
+  const child = spawn(command, [...CLAUDE_PROBE_ARGS], {
+    cwd,
+    env: env as NodeJS.ProcessEnv,
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  })
+  const lines = createInterface({ input: child.stdout })
+  child.on("error", () => lines.close())
+  try {
+    for await (const line of lines) {
+      if (!line.includes("rate_limit_event")) continue
+      let msg: unknown
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const usage = parseClaudeUsage(msg, new Date().toISOString())
+      if (usage) return usage
+    }
+    throw new Error("Claude usage unavailable")
+  } finally {
+    child.kill()
+    rmSync(cwd, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -339,6 +398,19 @@ export class UsagePublisher {
         )
       )
     return this.work
+  }
+  /** When `provider` was last observed, as published or seen since. */
+  async observedAt(provider: UsageProvider): Promise<string | null> {
+    let at: string | null = null
+    await (this.work = this.work
+      .then(async () => {
+        const id = this.thread()
+        if (!id) return
+        await this.load(id)
+        at = this.observed[provider] ?? this.snapshot?.[provider]?.asOf ?? null
+      })
+      .catch(() => {}))
+    return at
   }
   idle() {
     return this.work

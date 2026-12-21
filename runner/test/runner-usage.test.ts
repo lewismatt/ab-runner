@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest"
-import { readUsage } from "@ab-runner/protocol/runs/usage"
+import { readUsage, USAGE_PREFIX } from "@ab-runner/protocol/runs/usage"
 import { antigravityAdapter } from "../src/harness/antigravity"
 import { claudeAdapter } from "../src/harness/claude"
-import { registerRunnerCleanup, setup, until } from "./helpers/runner-world"
+import {
+  registerRunnerCleanup,
+  setup,
+  until,
+  type World,
+} from "./helpers/runner-world"
 
 registerRunnerCleanup()
 
@@ -17,7 +22,68 @@ const antigravity = {
   ],
 }
 
+const claude = (asOf: string) => ({
+  asOf,
+  status: "allowed",
+  window: "five_hour",
+  resetsAt: null,
+  utilization: 0.3,
+})
+
+async function machineReplies(w: World) {
+  const { threads } = await w.memory.team.threads({
+    channel: "agent-board/projects",
+  })
+  const machine = threads.find((t) => t.message.labels.kind === "machine")
+  return machine ? (await w.memory.team.thread(machine.message.id)).replies : []
+}
+
 describe("usage probes (D67, ABR-07)", () => {
+  it("asks Claude at most once an hour, on top of what runs report", async () => {
+    const readClaudeUsage = vi.fn(async () => claude(new Date().toISOString()))
+    const w = await setup({
+      mode: "silent",
+      slots: 2,
+      runner: { readClaudeUsage, usageIntervalMs: 20 },
+    })
+    void w.runner.start()
+    const snapshot = await until(async () =>
+      (await machineReplies(w))
+        .map((r) => readUsage(r.text))
+        .find((s) => s?.claude)
+    )
+    expect(snapshot?.claude?.utilization).toBe(0.3)
+    await new Promise((r) => setTimeout(r, 150))
+    expect(readClaudeUsage).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips the Claude call while a run's reading is under an hour old", async () => {
+    const readClaudeUsage = vi.fn(async () => claude(new Date().toISOString()))
+    const w = await setup({
+      mode: "silent",
+      slots: 2,
+      runner: { readClaudeUsage, usageIntervalMs: 20 },
+    })
+    const { threads } = await w.memory.team.threads({
+      channel: "agent-board/projects",
+    })
+    const machine = threads.find((t) => t.message.labels.kind === "machine")!
+    const recent = new Date(Date.now() - 10 * 60_000).toISOString()
+    await w.memory.team.reply(
+      machine.message.id,
+      USAGE_PREFIX +
+        JSON.stringify({
+          asOf: recent,
+          codex: null,
+          claude: claude(recent),
+          other: null,
+        })
+    )
+    void w.runner.start()
+    await new Promise((r) => setTimeout(r, 150))
+    expect(readClaudeUsage).not.toHaveBeenCalled()
+  })
+
   it("asks Antigravity's CLI for its limits when the machine enables it, and only then", async () => {
     const readAntigravityUsage = vi.fn(async () => antigravity)
     const w = await setup({
