@@ -52,6 +52,12 @@ export type PromptContext = {
    * and its PR, that this run must keep clear of.
    */
   inFlight?: { name: string | null; area: string; pr: string | null } | null
+  /**
+   * The board tools checkout (ABR-09): the board app's repository at its
+   * newest main, for `pnpm task` and `pnpm nit`; or why it isn't available.
+   * Absent when the runner has none configured.
+   */
+  tools?: { dir: string } | { error: string } | null
 }
 
 /** The task as the app maps it, with the project's review policy as its default. */
@@ -184,19 +190,80 @@ gh pr comment "$PR_URL" --body-file verdict.md &&
 )}`
 }
 
+/** `--dir <path>` for a pnpm command run from the tools checkout, quoted for a shell. */
+function dirFlag(dir: string): string {
+  return /^[\w@%+=:,./-]+$/.test(dir)
+    ? ` --dir ${dir}`
+    : ` --dir '${dir.replaceAll("'", `'\\''`)}'`
+}
+
 /**
  * Logging a deferred nit before the verdict (skill §7, decision AB-138): a
  * non-blocking finding that needs a later fix goes to the project's nits
- * batch, not only into the review text.
+ * batch, not only into the review text. In another project's repo the
+ * command runs from the runner's tools checkout (ABR-09), which is current.
  */
-function nitStep(h: string, key: string, slug?: string): string {
+function nitStep(
+  h: string,
+  key: string,
+  slug?: string,
+  tools?: PromptContext["tools"]
+): string {
+  if (slug && tools && "error" in tools)
+    return "The board tools aren't available for this run (see Board rules): put each non-blocking finding that needs a later fix in the review as a `nit`, and say in the summary that it wasn't logged."
+  const dir = slug && tools && "dir" in tools ? dirFlag(tools.dir) : ""
   const where = slug
-    ? `from an Agent Board checkout (\`--project ${slug}\`)`
+    ? dir
+      ? `with the runner's up-to-date board tools (\`--project ${slug}\`)`
+      : `from an Agent Board checkout of the latest main (\`--project ${slug}\`)`
     : "from this checkout"
   return `For each non-blocking finding that needs a later fix, log it ${where} before you publish the verdict:\n\n${fenced(
-    `pnpm nit --team --as ${h}${slug ? ` --project ${slug}` : ""} -- "file:line — issue and suggested fix (review of ${key})"`,
+    `pnpm${dir} nit --team --as ${h}${slug ? ` --project ${slug}` : ""} -- "file:line — issue and suggested fix (review of ${key})"`,
     "bash"
   )}`
+}
+
+/**
+ * Board rules for anything beyond Finish (ABR-09): filing follow-up work and
+ * keys. Agents once picked keys by hand from the open tasks, which hide
+ * Backlog items such as nits batches, and reused keys those held.
+ */
+function boardRules(
+  h: string,
+  slug: string,
+  scripts: boolean,
+  tools: PromptContext["tools"]
+): string {
+  const lines = [
+    "## Board rules",
+    "",
+    "- **Never pick a task key**: open tasks hide Backlog items that hold keys too.",
+  ]
+  if (tools && "dir" in tools) {
+    lines.push(
+      `- **File follow-up work** (a required subtask, or an unrelated bug or idea) with the runner's board tools, which are kept at the newest main; the command picks and prints the key:`,
+      "",
+      fenced(
+        `pnpm${dirFlag(tools.dir)} task --team --as ${h} --project ${slug} --title "<title>" --summary @goal.md --ac @criteria.txt --files "<paths>" --area <area> [--parent <task id>] [--needs <task id>]   # unrelated work: --idea instead of --parent`,
+        "bash"
+      ),
+      "",
+      `  \`--help\` lists the rest. Don't edit or run anything else in that folder.`
+    )
+  } else if (tools && "error" in tools) {
+    lines.push(
+      `- **The board tools aren't available for this run** (${oneLine(tools.error).slice(0, 200)}): don't file tasks or log nits. Describe follow-up work in your handoff's Next, for a person to file.`
+    )
+  } else if (scripts) {
+    lines.push(
+      `- **File follow-up work** with \`pnpm task --team --as ${h} --title … --area … --files …\` (\`--parent\` or \`--idea\`); it picks the key.`
+    )
+  } else {
+    lines.push(
+      `- **No board tools are configured for this run:** don't file tasks or log nits. Describe follow-up work in your handoff's Next, for a person to file.`
+    )
+  }
+  return lines.join("\n")
 }
 
 function finish(
@@ -217,7 +284,10 @@ function finish(
       "## Finish",
       "This repo has no `pnpm handoff`/`pnpm review`: finish with these commands.",
       ...(review
-        ? [nitStep(h0, key, slug), manualReview(task.id, context)]
+        ? [
+            nitStep(h0, key, slug, context.tools),
+            manualReview(task.id, context),
+          ]
         : []),
       ...data.commands
         .filter((block) => keep.has(block.id))
@@ -319,6 +389,13 @@ export function buildRunPrompt(
       .join("\n\n"),
     data.agentNotes && `## Agent notes\n\n${fenced(data.agentNotes)}`,
     standing(context.summary, data.handoff),
+    data.role &&
+      boardRules(
+        SAFE_NAME.test(context.harness) ? context.harness : '"$ME"',
+        project.slug,
+        context.scripts !== false,
+        context.tools
+      ),
     data.role && finish(task, data, context, name, project.slug),
   ]
   return `${sections.filter(Boolean).join("\n\n")}\n`

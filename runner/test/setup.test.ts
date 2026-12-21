@@ -89,6 +89,20 @@ describe("the runner's configuration", () => {
     })
     expect(config.codexModel).toBeUndefined()
     expect(config.antigravityModel).toBeUndefined()
+    expect(config.toolsRepo).toBeUndefined()
+  })
+
+  it("takes the board app's repo for the board tools, and refuses anything else (ABR-09)", () => {
+    expect(
+      loadConfig({
+        ...base,
+        HOME: "/home/agent",
+        RUNNER_TOOLS_REPO: "example-org/app",
+      }).toolsRepo
+    ).toBe("example-org/app")
+    expect(() =>
+      loadConfig({ ...base, HOME: "/home/agent", RUNNER_TOOLS_REPO: "../x" })
+    ).toThrow(/RUNNER_TOOLS_REPO/)
   })
 
   it("enables Antigravity with the machine's CLI and chat model", () => {

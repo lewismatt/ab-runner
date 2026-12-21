@@ -250,6 +250,62 @@ describe("the run brief", () => {
   )
 
   boardTest(
+    "board rules: file with the runner's tools, never pick a key (ABR-09)",
+    async ({ team }) => {
+      const id = await minimal(team)
+      const tools = { dir: "/home/agent/repos/app.tools" }
+      const brief = buildRunPrompt((await load(team, id)).task, project, {
+        ...context,
+        scripts: false,
+        tools,
+      })
+      expect(brief).toContain("## Board rules")
+      expect(brief).toContain("**Never pick a task key**")
+      expect(brief).toContain(
+        `pnpm --dir ${tools.dir} task --team --as claude --project ${project.slug} --title`
+      )
+
+      await team.label(id, { set: { stage: "review", pr: PR } })
+      const review = buildRunPrompt((await load(team, id)).task, project, {
+        ...context,
+        scripts: false,
+        tools,
+      })
+      expect(review).toContain(
+        `pnpm --dir ${tools.dir} nit --team --as claude --project ${project.slug} --`
+      )
+      expect(review).toContain("the runner's up-to-date board tools")
+    }
+  )
+
+  boardTest(
+    "board rules: no tools for this run means no filing and no nits",
+    async ({ team }) => {
+      const id = await minimal(team, { stage: "review", pr: PR })
+      const brief = buildRunPrompt((await load(team, id)).task, project, {
+        ...context,
+        scripts: false,
+        tools: { error: "the runner couldn't update its board tools" },
+      })
+      expect(brief).toContain(
+        "**The board tools aren't available for this run**"
+      )
+      expect(brief).toContain("couldn't update its board tools")
+      expect(brief).not.toContain("pnpm nit")
+      expect(brief).not.toContain("task --team")
+    }
+  )
+
+  boardTest("quotes an odd tools path", async ({ team }) => {
+    const id = await minimal(team)
+    const brief = buildRunPrompt((await load(team, id)).task, project, {
+      ...context,
+      tools: { dir: "/srv/my tools" },
+    })
+    expect(brief).toContain(`pnpm --dir '/srv/my tools' task`)
+  })
+
+  boardTest(
     "leaves the drawer's handoff prompt as it was",
     async ({ team }) => {
       const id = await minimal(team)

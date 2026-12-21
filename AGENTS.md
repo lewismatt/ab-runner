@@ -18,6 +18,11 @@ runner is, how to install and configure it, and how a run goes.
 - **Hand off and review by hand.** This repo has no `pnpm handoff` or `pnpm review`: use the
   skill's manual handoff and review (its `references/manual.md`). CI's job is `check`; approve
   only when it passed on the reviewed head.
+- **Read the skill from the board app's newest main.** This repo has no copy of the
+  `agent-board` skill. A globally installed copy can be older than the board's rules, so read
+  `skills/agent-board/` from an up-to-date checkout of the board app's repository (a run's
+  brief names the runner's), and file follow-up work and nits only with its `pnpm task` and
+  `pnpm nit --project <slug>`. Never pick a task key yourself.
 
 ## Layout
 
