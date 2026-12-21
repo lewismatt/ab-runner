@@ -185,6 +185,8 @@ console.log(JSON.stringify({ type: "result", subtype: "success" }))
       expect.arrayContaining(["--max-turns", "1", "--tools", ""])
     )
     expect(seen.args).toContain("--strict-mcp-config")
+    expect(seen.args).toContain("--no-chrome")
+    expect(seen.args[seen.args.indexOf("--setting-sources") + 1]).toBe("")
     expect(seen.files).toEqual([])
     await expect(
       readClaudeUsage(cli, { ...env, NO_EVENT: "1" })

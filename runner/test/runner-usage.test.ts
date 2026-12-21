@@ -84,6 +84,61 @@ describe("usage probes (D67, ABR-07)", () => {
     expect(readClaudeUsage).not.toHaveBeenCalled()
   })
 
+  it("skips Claude when usage history is unavailable and retries on refresh", async () => {
+    const readClaudeUsage = vi.fn(async () => claude(new Date().toISOString()))
+    const log = vi.fn()
+    const w = await setup({
+      mode: "silent",
+      slots: 2,
+      runner: { readClaudeUsage, log, usageIntervalMs: 20 },
+    })
+    const { threads } = await w.memory.team.threads({
+      channel: "agent-board/projects",
+    })
+    const machine = threads.find((t) => t.message.labels.kind === "machine")!
+    const thread = w.memory.board.thread.bind(w.memory.board)
+    const reads = vi
+      .spyOn(w.memory.board, "thread")
+      .mockImplementation(async (id) => {
+        if (id === machine.message.id) throw new Error("offline")
+        return thread(id)
+      })
+    void w.runner.start()
+    await until(async () =>
+      log.mock.calls.some(([line]) =>
+        line.includes("usage snapshot read failed")
+      )
+    )
+    expect(readClaudeUsage).not.toHaveBeenCalled()
+    reads.mockRestore()
+    await until(async () => readClaudeUsage.mock.calls.length > 0)
+  })
+
+  it("refreshes Antigravity while a Claude call is still pending", async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof claude>>()
+    const readClaudeUsage = vi.fn(() => pending.promise)
+    const readAntigravityUsage = vi.fn(async () => antigravity)
+    const w = await setup({
+      mode: "silent",
+      slots: 2,
+      runner: {
+        adapters: [claudeAdapter(), antigravityAdapter()],
+        harnesses: ["claude", "antigravity"],
+        readClaudeUsage,
+        readAntigravityUsage,
+        usageIntervalMs: 20,
+        claudeUsageIntervalMs: 1,
+      },
+    })
+    void w.runner.start()
+    try {
+      await until(async () => readAntigravityUsage.mock.calls.length >= 2)
+      expect(readClaudeUsage).toHaveBeenCalledTimes(1)
+    } finally {
+      pending.resolve(claude(new Date().toISOString()))
+    }
+  })
+
   it("asks Antigravity's CLI for its limits when the machine enables it, and only then", async () => {
     const readAntigravityUsage = vi.fn(async () => antigravity)
     const w = await setup({

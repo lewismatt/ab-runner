@@ -170,11 +170,9 @@ export async function readAntigravityUsage(
 }
 
 /**
- * The smallest Claude Code call that reports plan limits (Matthew, Dec 21:
- * hourly, on Haiku): one turn, no tools, MCP servers, skills or saved session,
- * in an empty folder so no CLAUDE.md loads. Claude Code has no read of plan
- * limits outside a session, so this spends a little plan usage; its own login
- * is used, never read (ABR-07).
+ * The hourly Haiku probe uses one turn in an empty folder with no tools,
+ * MCP servers, skills or saved session. It spends a little plan usage and
+ * lets Claude Code handle its own login (ABR-07).
  */
 export const CLAUDE_PROBE_ARGS = [
   "-p",
@@ -186,6 +184,9 @@ export const CLAUDE_PROBE_ARGS = [
   "--tools",
   "",
   "--strict-mcp-config",
+  "--setting-sources",
+  "",
+  "--no-chrome",
   "--disable-slash-commands",
   "--no-session-persistence",
   "--output-format",
@@ -399,9 +400,11 @@ export class UsagePublisher {
       )
     return this.work
   }
-  /** When `provider` was last observed, as published or seen since. */
-  async observedAt(provider: UsageProvider): Promise<string | null> {
-    let at: string | null = null
+  /** Last observation, null if none, undefined if the thread is unavailable. */
+  async observedAt(
+    provider: UsageProvider
+  ): Promise<string | null | undefined> {
+    let at: string | null | undefined
     await (this.work = this.work
       .then(async () => {
         const id = this.thread()
@@ -409,7 +412,9 @@ export class UsagePublisher {
         await this.load(id)
         at = this.observed[provider] ?? this.snapshot?.[provider]?.asOf ?? null
       })
-      .catch(() => {}))
+      .catch((error) =>
+        this.log(`usage snapshot read failed: ${String(error)}`)
+      ))
     return at
   }
   idle() {
