@@ -198,69 +198,88 @@ function dirFlag(dir: string): string {
 }
 
 /**
+ * Where a run's agent gets the board tools (`pnpm task`, `pnpm nit`), decided
+ * once so Board rules and Finish say the same (ABR-09): the runner's tools
+ * checkout, this checkout (a repo with the scripts), an Agent Board checkout
+ * of the latest main the agent finds, or nowhere when the refresh failed.
+ */
+type ToolsPlace =
+  | { kind: "tools"; pnpm: string; project: string }
+  | { kind: "here"; pnpm: string; project: string }
+  | { kind: "elsewhere"; pnpm: string; project: string }
+  | { kind: "none"; reason: string }
+
+function toolsPlace(context: PromptContext, slug: string): ToolsPlace {
+  const tools = context.tools
+  if (tools && "error" in tools)
+    return { kind: "none", reason: oneLine(tools.error).slice(0, 200) }
+  if (tools)
+    return {
+      kind: "tools",
+      pnpm: `pnpm${dirFlag(tools.dir)}`,
+      project: ` --project ${slug}`,
+    }
+  return context.scripts === false
+    ? { kind: "elsewhere", pnpm: "pnpm", project: ` --project ${slug}` }
+    : { kind: "here", pnpm: "pnpm", project: "" }
+}
+
+/**
  * Logging a deferred nit before the verdict (skill §7, decision AB-138): a
  * non-blocking finding that needs a later fix goes to the project's nits
- * batch, not only into the review text. In another project's repo the
- * command runs from the runner's tools checkout (ABR-09), which is current.
+ * batch, not only into the review text.
  */
-function nitStep(
-  h: string,
-  key: string,
-  slug?: string,
-  tools?: PromptContext["tools"]
-): string {
-  if (slug && tools && "error" in tools)
+function nitStep(h: string, key: string, place: ToolsPlace): string {
+  if (place.kind === "none")
     return "The board tools aren't available for this run (see Board rules): put each non-blocking finding that needs a later fix in the review as a `nit`, and say in the summary that it wasn't logged."
-  const dir = slug && tools && "dir" in tools ? dirFlag(tools.dir) : ""
-  const where = slug
-    ? dir
-      ? `with the runner's up-to-date board tools (\`--project ${slug}\`)`
-      : `from an Agent Board checkout of the latest main (\`--project ${slug}\`)`
-    : "from this checkout"
+  const where = {
+    tools: "with the runner's up-to-date board tools",
+    here: "from this checkout",
+    elsewhere: "from an Agent Board checkout of the latest main",
+  }[place.kind]
   return `For each non-blocking finding that needs a later fix, log it ${where} before you publish the verdict:\n\n${fenced(
-    `pnpm${dir} nit --team --as ${h}${slug ? ` --project ${slug}` : ""} -- "file:line — issue and suggested fix (review of ${key})"`,
+    `${place.pnpm} nit --team --as ${h}${place.project} -- "file:line — issue and suggested fix (review of ${key})"`,
     "bash"
   )}`
 }
 
 /**
- * Board rules for anything beyond Finish (ABR-09): filing follow-up work and
- * keys. Agents once picked keys by hand from the open tasks, which hide
- * Backlog items such as nits batches, and reused keys those held.
+ * Board rules for anything beyond Finish (ABR-09): filing follow-up work,
+ * nits and keys. Agents once picked keys by hand from the open tasks, which
+ * hide Backlog items such as nits batches, and reused keys those held.
  */
-function boardRules(
-  h: string,
-  slug: string,
-  scripts: boolean,
-  tools: PromptContext["tools"]
-): string {
+function boardRules(h: string, place: ToolsPlace): string {
   // This repo has `pnpm task` and its own skill says how: one line is enough.
-  if (scripts && !tools)
+  if (place.kind === "here")
     return "**Never pick a task key:** file follow-up work with `pnpm task` (the skill's §5); it picks the key."
   const lines = [
     "## Board rules",
     "",
     "- **Never pick a task key**: open tasks hide Backlog items that hold keys too.",
   ]
-  if (tools && "dir" in tools) {
+  if (place.kind === "none") {
     lines.push(
-      `- **File follow-up work** (a required subtask, or an unrelated bug or idea) with the runner's board tools, which are kept at the newest main; the command picks and prints the key:`,
-      "",
-      fenced(
-        `pnpm${dirFlag(tools.dir)} task --team --as ${h} --project ${slug} --title "<title>" --summary @goal.md --ac @criteria.txt --files "<paths>" --area <area> [--parent <task id>] [--needs <task id>]   # unrelated work: --idea instead of --parent`,
-        "bash"
-      ),
-      "",
-      `  \`--help\` lists the rest. Don't edit or run anything else in that folder.`
-    )
-  } else if (tools && "error" in tools) {
-    lines.push(
-      `- **The board tools aren't available for this run** (${oneLine(tools.error).slice(0, 200)}): don't file tasks or log nits. Describe follow-up work in your handoff's Next, for a person to file.`
+      `- **The board tools aren't available for this run** (${place.reason}): don't file tasks or log nits. Describe follow-up work in your handoff's Next, for a person to file.`
     )
   } else {
+    const from =
+      place.kind === "tools"
+        ? "with the runner's board tools, which are kept at the newest main; it runs in their folder, so give files by absolute path"
+        : "from an Agent Board checkout of the latest main"
     lines.push(
-      `- **No board tools are configured for this run:** don't file tasks or log nits. Describe follow-up work in your handoff's Next, for a person to file.`
+      `- **File follow-up work** (a required subtask, or an unrelated bug or idea) and **log nits** ${from}; \`task\` picks and prints the key:`,
+      "",
+      fenced(
+        `${place.pnpm} task --team --as ${h}${place.project} --title "<title>" --summary @"$PWD/goal.md" --ac @"$PWD/criteria.txt" --files "<paths>" --area <area> [--parent <task id>] [--needs <task id>]   # unrelated work: --idea instead of --parent
+${place.pnpm} nit --team --as ${h}${place.project} -- "file:line — issue and fix"`,
+        "bash"
+      )
     )
+    if (place.kind === "tools")
+      lines.push(
+        "",
+        "  `--help` lists the rest. Don't edit or run anything else in that folder."
+      )
   }
   return lines.join("\n")
 }
@@ -284,7 +303,7 @@ function finish(
       "This repo has no `pnpm handoff`/`pnpm review`: finish with these commands.",
       ...(review
         ? [
-            nitStep(h0, key, slug, context.tools),
+            nitStep(h0, key, toolsPlace(context, slug)),
             manualReview(task.id, context),
           ]
         : []),
@@ -304,7 +323,7 @@ function finish(
   const steps = review
     ? [
         "Review the PR; don't push to it. Read `gh pr diff` and verify each criterion yourself; don't run the suite, `pnpm review` reads the PR's CI result and refuses to approve unless it passed (run focused tests only for what you check by hand). Write findings.md (numbered: `1. blocking path:line — what`, `nit` for suggestions, or `None`) and summary.md (D38: **Stands:** / **Waiting on:** / **Next:**, at most 120 words).",
-        nitStep(h, key),
+        nitStep(h, key, toolsPlace(context, slug)),
         "Then publish and route:",
         fenced(
           `pnpm review --id ${id} --as ${h} --verdict approve --findings @findings.md --summary @summary.md --ac <verified> --not-verified "<what, why>" --post   # or --verdict changes`,
@@ -391,9 +410,7 @@ export function buildRunPrompt(
     data.role &&
       boardRules(
         SAFE_NAME.test(context.harness) ? context.harness : '"$ME"',
-        project.slug,
-        context.scripts !== false,
-        context.tools
+        toolsPlace(context, project.slug)
       ),
     data.role && finish(task, data, context, name, project.slug),
   ]

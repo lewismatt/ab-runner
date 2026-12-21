@@ -117,6 +117,29 @@ describe("the board tools checkout (ABR-09)", () => {
     expect(installs).toHaveLength(2)
   })
 
+  it("updates origin/main in a clone that tracks another branch only", async () => {
+    git(seed, "push", "-q", "origin", "HEAD:other")
+    const narrow = join(dir, "narrow")
+    mkdirSync(narrow)
+    git(
+      dir,
+      "clone",
+      "-q",
+      "--single-branch",
+      "-b",
+      "other",
+      origin,
+      join(narrow, "app")
+    )
+    push("newest.txt", "on main\n")
+    const path = await prepareTools(
+      { reposDir: narrow, repo: "example-org/app" },
+      exec
+    )
+    expect(existsSync(join(path, "newest.txt"))).toBe(true)
+    expect(git(path, "rev-parse", "HEAD")).toBe(git(seed, "rev-parse", "HEAD"))
+  })
+
   it("refuses a clone of another repository", async () => {
     const other: Exec = (command, args, options) =>
       args.includes("get-url")

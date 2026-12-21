@@ -295,6 +295,8 @@ export class Run {
   private child: ChildProcess | null = null
   private runLabel: string
   private stopReason: string | null = null
+  /** Said in the started status when the board tools couldn't be given to the run (ABR-09). */
+  private toolsWarning = ""
   private settledByAgent = false
   private usageLimited = false
   private startedAt = 0
@@ -680,6 +682,8 @@ export class Run {
             this.deps.log(`run ${this.id}: board tools: ${errorText(error)}`)
             tools = { error: "the runner couldn't update its board tools" }
           }
+      if (tools && "error" in tools)
+        this.toolsWarning = ` Board tools unavailable: ${tools.error}; the agent was told not to file tasks or log nits.`
       const prompt =
         task && !scratch
           ? buildRunPrompt(task, project!, {
@@ -960,7 +964,7 @@ export class Run {
       if (!resume)
         void this.status(
           "started",
-          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.`
+          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.${this.toolsWarning}`
         ).catch((error) =>
           this.deps.log(`run ${this.id}: started reply: ${String(error)}`)
         )

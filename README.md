@@ -156,7 +156,7 @@ from the board.
    its dependencies without scripts when the lockfile changed), and the brief
    names that folder for `pnpm task` and `pnpm nit`; agents never pick a task
    key. If the refresh fails, or the run is on another endpoint, the brief says
-   the tools aren't available instead.
+   the tools aren't available instead, and so does the run's started status.
 4. It starts the CLI and streams its output to the run's log and, over the
    tailnet, to the board's live view.
 5. When the agent hands off, or stops, the runner records the session on the

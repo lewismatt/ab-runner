@@ -310,6 +310,42 @@ describe("the run brief", () => {
     }
   )
 
+  boardTest(
+    "board rules and Finish agree on where nits go (ABR-09)",
+    async ({ team }) => {
+      const id = await minimal(team, { stage: "review", pr: PR })
+      const { task } = await load(team, id)
+      // A repo with the scripts, but the refresh failed: nowhere, in both.
+      const failed = buildRunPrompt(task, project, {
+        ...context,
+        tools: { error: "the runner couldn't update its board tools" },
+      })
+      expect(failed).not.toContain("pnpm nit")
+      expect(failed).toContain("say in the summary that it wasn't logged")
+      // No scripts and no tools: an Agent Board checkout, in both.
+      const elsewhere = buildRunPrompt(task, project, {
+        ...context,
+        scripts: false,
+      })
+      expect(elsewhere).toContain("## Board rules")
+      expect(
+        elsewhere.match(/from an Agent Board checkout of the latest main/g)
+      ).toHaveLength(2)
+      expect(elsewhere).not.toContain("don't file tasks or log nits")
+      // The tools: implementers get the nit command too, with absolute files.
+      await team.label(id, { unset: ["stage"] })
+      const implement = buildRunPrompt((await load(team, id)).task, project, {
+        ...context,
+        tools: { dir: "/t" },
+      })
+      expect(implement).toContain(
+        `pnpm --dir /t nit --team --as claude --project ${project.slug} --`
+      )
+      expect(implement).toContain(`--summary @"$PWD/goal.md"`)
+      expect(implement).toContain(`--ac @"$PWD/criteria.txt"`)
+    }
+  )
+
   boardTest("quotes an odd tools path", async ({ team }) => {
     const id = await minimal(team)
     const brief = buildRunPrompt((await load(team, id)).task, project, {

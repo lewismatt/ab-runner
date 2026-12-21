@@ -86,7 +86,14 @@ async function refresh(
     throw new ToolsError(
       `The clone at ${clone} is of ${origin ?? "a remote that isn't a GitHub repo"}, not ${repo}.`
     )
-  await git(["-C", clone, "fetch", "origin", "main"])
+  // An explicit refspec: a clone's own (say, one branch only) may not update origin/main.
+  await git([
+    "-C",
+    clone,
+    "fetch",
+    "origin",
+    "+refs/heads/main:refs/remotes/origin/main",
+  ])
 
   if (!existsSync(path)) {
     await git(["-C", clone, "worktree", "add", "--detach", path, "origin/main"])
