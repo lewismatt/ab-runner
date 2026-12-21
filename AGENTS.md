@@ -1,0 +1,80 @@
+# AGENTS.md
+
+How coding agents (and people) work in this repository. The [README](README.md) says what the
+runner is, how to install and configure it, and how a run goes.
+
+## Before you change anything
+
+- **Work from a task.** The maintainer files this repo's work on an Agent Board as `ABR-NN`
+  tasks. If you were given one, hold its claim before you edit, commit or open a PR, follow the
+  `agent-board` skill for pickup, claims and review, and pass your harness's fixed board name
+  (`claude`, `codex`, …) as `--as` on every write. If you can't reach the board, stop and say what
+  failed.
+- **Name the task.** Branch `abr-NN-<slug>`, PR title and commits `<type>(ABR-NN): <what>`
+  (conventional commits), and fill in [the PR template](.github/pull_request_template.md).
+- **One task, one repo, one PR.** The board app is a separate, private repository. Work that
+  needs a change there too is a second task, chained to this one; don't open PRs in both repos
+  from one task.
+- **Hand off and review by hand.** This repo has no `pnpm handoff` or `pnpm review`: use the
+  skill's manual handoff and review (its `references/manual.md`). CI's job is `check`; approve
+  only when it passed on the reviewed head.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `runner/src/` | The daemon: `main.ts` starts it, `runner.ts` follows the board, `run.ts` runs one request |
+| `runner/src/board/` | The only runtime import of `@vercel/board`; `testing.ts` is the in-memory board for tests |
+| `runner/src/harness/` | One adapter per harness CLI, and the bubblewrap box (`box.ts`) |
+| `runner/src/endpoints/`, `runner/src/sandbox/` | Where a run executes (this machine, SSH, Docker, Vercel Sandbox), and the Sandbox's credentials |
+| `runner/test/` | Vitest tests with fake harness CLIs (`fixtures/`) and helpers |
+| `runner/systemd/`, `runner/Dockerfile`, `runner/scripts/` | Service units, the image, the restart and package scripts |
+| `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share |
+| `skills/board-orchestrator/` | The orchestrator profile's instructions, shipped in the release |
+| `install.sh`, `.github/workflows/release.yml` | Installing a release, and building one from a `v<version>` tag |
+
+## Commands
+
+Node 24 (`.nvmrc`) and pnpm (`packageManager` in `package.json`).
+`pnpm install --frozen-lockfile` first.
+
+- `pnpm vitest run runner/test/<file>.test.ts` — the tests for what you changed; run these while
+  you work
+- `pnpm typecheck`, `pnpm test`, `pnpm format:check` (Prettier, which skips Markdown here),
+  `pnpm build` — what CI runs on every PR. **CI is the full gate**: run the full suite only when
+  your change reaches across the runner, and `pnpm build` only when you change packaging,
+  `install.sh`, the release workflow or the protocol's exports
+- `pnpm format` — write Prettier's formatting
+
+## Ground rules
+
+1. **The board only through `runner/src/board/`.** Nothing else imports `@vercel/board` at run
+   time; `packages/protocol/src/board/types.ts` imports its types only. There is no ESLint here,
+   so a reviewer checks `grep -rn "@vercel/board" runner/src packages/protocol/src`.
+2. **Tests never touch a real board.** Use the in-memory board (`runner/src/board/testing.ts`),
+   which refuses a thread read naming no channel as the team board does. For a live local check,
+   `BOARD_URL` must point at a board on `127.0.0.1`, `localhost` or `[::1]`.
+3. **The protocol is a contract.** `packages/protocol` is plain TypeScript with no I/O. The board
+   app keeps a byte-for-byte copy and follows a change here in its own task. The app ships when
+   its PR merges and a runner only when a release is installed, so every change must work with
+   the older side: add fields, keep accepting the old shape, never rename or repurpose a label in
+   one step. Say in the PR that the app's copy needs the change.
+4. **This repository is public.** No team or account names, machine or tailnet host names,
+   people's names, board channel names of a real deployment, tokens or internal URLs, in code,
+   tests, docs, commits or PR text. The runner takes its team and principals from configuration
+   (`RUNNER_TEAM`, `RUNNER_APP_PROJECT_ID`); examples use placeholders such as `your-team` and
+   `linux1`.
+5. **Keep the boundaries.** Don't widen what a harness box can reach, what goes into a Vercel
+   Sandbox or Docker container, the transcript masking, or the listeners (loopback and tailnet
+   only), as a side effect. A change to any of them is the task itself, said in its title.
+6. **Behaviour changes are documented.** Update the README's tables and "How a run goes" in the
+   same PR when you change a variable, an endpoint or the run flow. The design and its decisions
+   are kept with the board app; when a change alters them, say so in the handoff so the
+   maintainer files the paired update.
+
+## Releases
+
+A release is a `v<version>` tag matching `runner/package.json`; the workflow builds and checks
+the tarball and attaches it with its checksum. Bump the version in the PR that needs releasing,
+but leave the tag to the maintainer unless your task says to push it. Installed runners change
+only when someone installs the new version and restarts the service after its runs drain.
