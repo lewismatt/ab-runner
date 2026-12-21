@@ -1,4 +1,8 @@
-/** Versioned, allowlisted machine usage replies. Each provider keeps its own observation time. */
+/**
+ * Versioned, allowlisted machine usage snapshots: a reply on the machine
+ * thread, or the session store's `usageKey` file (ABR-14). Each provider keeps
+ * its own observation time.
+ */
 export const USAGE_PREFIX = "agent-board usage v1\n"
 export type UsageWindow = { usedPercent: number; resetsAt: string | null }
 export type CodexUsage = {
@@ -36,22 +40,35 @@ export type UsageSnapshot = {
 export function readUsage(text: string): UsageSnapshot | null {
   if (!text.startsWith(USAGE_PREFIX)) return null
   try {
-    const data: unknown = JSON.parse(text.slice(USAGE_PREFIX.length))
-    if (!data || typeof data !== "object") return null
-    const s = data as UsageSnapshot
-    if (
-      typeof s.asOf !== "string" ||
-      !Number.isFinite(Date.parse(s.asOf)) ||
-      !("codex" in s) ||
-      !("claude" in s) ||
-      s.other !== null
-    )
-      return null
-    return s
+    return usageSnapshot(JSON.parse(text.slice(USAGE_PREFIX.length)))
   } catch {
     return null
   }
 }
+
+/** A parsed snapshot, from a board reply's body or the session store's file; null if it isn't one. */
+export function usageSnapshot(data: unknown): UsageSnapshot | null {
+  if (!data || typeof data !== "object") return null
+  const s = data as UsageSnapshot
+  if (
+    typeof s.asOf !== "string" ||
+    !Number.isFinite(Date.parse(s.asOf)) ||
+    !("codex" in s) ||
+    !("claude" in s) ||
+    s.other !== null
+  )
+    return null
+  return s
+}
+
+/**
+ * Where a runner with a session store keeps its machine's latest snapshot
+ * (ABR-14): one private file per machine, overwritten with each reading, so
+ * the readings stay off the board. Machine names are letters, digits and
+ * hyphens. Without a store the runner keeps one usage reply on the machine
+ * thread and edits it in place.
+ */
+export const usageKey = (machine: string) => `usage/${machine}.json`
 
 /** Missing observations and observations older than the caller's freshness threshold. */
 export function usageFresh(

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
-import { readUsage, USAGE_PREFIX } from "@ab-runner/protocol/runs/usage"
+import {
+  readUsage,
+  USAGE_PREFIX,
+  usageKey,
+  usageSnapshot,
+} from "@ab-runner/protocol/runs/usage"
 import { antigravityAdapter } from "../src/harness/antigravity"
 import { claudeAdapter } from "../src/harness/claude"
 import {
@@ -7,6 +12,7 @@ import {
   setup,
   until,
   type World,
+  MACHINE,
 } from "./helpers/runner-world"
 
 registerRunnerCleanup()
@@ -162,6 +168,36 @@ describe("usage probes (D67, ABR-07)", () => {
     })
     expect(snapshot?.antigravity?.groups[0].name).toBe("Gemini Models")
     expect(readAntigravityUsage).toHaveBeenCalled()
+  })
+
+  it("writes readings to the session store, not the machine thread, when it has one (ABR-14)", async () => {
+    const files = new Map<string, string>()
+    const readAntigravityUsage = vi.fn(async () => antigravity)
+    const w = await setup({
+      mode: "silent",
+      slots: 2,
+      runner: {
+        adapters: [claudeAdapter(), antigravityAdapter()],
+        harnesses: ["claude", "antigravity"],
+        readAntigravityUsage,
+        usageIntervalMs: 20,
+        usageStore: {
+          get: async (key) => files.get(key) ?? null,
+          put: async (key, body) => void files.set(key, body),
+        },
+      },
+    })
+    void w.runner.start()
+    const stored = await until(async () => {
+      const text = [...files.values()][0]
+      const snapshot = text ? usageSnapshot(JSON.parse(text)) : null
+      return snapshot?.antigravity ? snapshot : undefined
+    })
+    expect([...files.keys()]).toEqual([usageKey(MACHINE)])
+    expect(stored.antigravity?.groups[0].name).toBe("Gemini Models")
+    expect(
+      (await machineReplies(w)).filter((r) => readUsage(r.text))
+    ).toHaveLength(0)
   })
 
   it("leaves Antigravity alone when the machine doesn't enable it", async () => {

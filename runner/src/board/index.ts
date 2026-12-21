@@ -99,6 +99,14 @@ export type RunnerBoardOptions = {
   claims: Claims
 }
 
+/** Board refusals that mean a reply can never be edited again. */
+const UNEDITABLE = new Set([
+  "forbidden",
+  "message_deleted",
+  "message_not_found",
+  "not_found",
+])
+
 /** The handful of board calls the runner makes. */
 export class RunnerBoard {
   readonly claims: Claims
@@ -202,6 +210,24 @@ export class RunnerBoard {
     labels: Record<string, string>
   ): Promise<MessageView> {
     return this.self.reply(id, { text, labels })
+  }
+
+  /**
+   * Rewrites a reply as the runner's own profile: the machine's usage reply
+   * (ABR-14). False only when that reply can't be edited any more (deleted,
+   * missing, or someone else's), so the caller posts a new one. Anything else,
+   * such as a 429 or a board that didn't answer, throws, and the caller tries
+   * the same reply again next time.
+   */
+  async edit(id: string, text: string): Promise<boolean> {
+    try {
+      await this.self.edit(id, text)
+      return true
+    } catch (error) {
+      if (error instanceof BoardError && UNEDITABLE.has(error.code))
+        return false
+      throw error
+    }
   }
 
   /** Adds labels to a message as the runner's own profile: `transcript` on its session reply (AB-69). */
