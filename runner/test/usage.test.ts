@@ -515,6 +515,37 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await memory.close()
     }
   })
+  it("posts one new reply when the one it edits isn't on the board", async () => {
+    const memory = createMemoryRunnerBoard()
+    try {
+      const root = await memory.team.post("agent-board/projects", {
+        text: "machine",
+      })
+      expect(await memory.board.edit("999999", "gone")).toBe(false)
+      const publisher = new UsagePublisher(
+        boardUsageSink(memory.board, () => root.id),
+        () => new Date(asOf),
+        () => {}
+      )
+      await publisher.initialize()
+      // The board loses the reply: the next writes post one and edit it.
+      const missing = vi
+        .spyOn(memory.board, "edit")
+        .mockResolvedValueOnce(false)
+      await publisher.update("claude", parseClaudeUsage(claude, asOf)!)
+      missing.mockRestore()
+      await publisher.update("claude", {
+        ...parseClaudeUsage(claude, asOf)!,
+        asOf: "2026-12-16T12:05:00.000Z",
+        status: "rejected",
+      })
+      const replies = (await memory.board.thread(root.id)).replies
+      expect(replies).toHaveLength(2)
+      expect(readUsage(replies[1].text)?.claude?.status).toBe("rejected")
+    } finally {
+      await memory.close()
+    }
+  })
   it("keeps the snapshot in the session store and nothing on the board when it has one", async () => {
     const files = new Map<string, string>()
     const store: UsageStore = {

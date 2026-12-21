@@ -100,7 +100,12 @@ export type RunnerBoardOptions = {
 }
 
 /** Board refusals that mean a reply can never be edited again. */
-const UNEDITABLE = new Set(["forbidden", "message_deleted", "not_found"])
+const UNEDITABLE = new Set([
+  "forbidden",
+  "message_deleted",
+  "message_not_found",
+  "not_found",
+])
 
 /** The handful of board calls the runner makes. */
 export class RunnerBoard {
