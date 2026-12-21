@@ -40,6 +40,13 @@ plan usage. The call disables settings sources and Chrome integration. If the
 runner cannot read the usage history, it skips the call until a later refresh.
 A paid (API key) Claude endpoint is never probed.
 
+The runner keeps one usage reading per machine and writes it only when a
+figure moves by a whole point, or hourly to keep its time fresh. With
+`RUNNER_BLOB_TOKEN` set, the reading is a private file in that store
+(`usage/<machine>.json`) that the board app fetches when the dialog opens, and
+nothing goes on the board. Without it, the runner edits one usage reply on the
+machine's thread instead of adding one.
+
 Endpoints, which an admin picks per run:
 
 - **This machine:** a worktree under `RUNNER_REPOS_DIR`, the agent's CLI as the
@@ -147,7 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh
 Or pin an exact version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.2.0/install.sh | sh -s -- v0.2.0
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.2.1/install.sh | sh -s -- v0.2.1
 ```
 
 Each install verifies the release's SHA256 checksum and selects the version
@@ -209,7 +216,7 @@ from the board.
 | `RUNNER_TOOLS_REPO`                          | unset (no board tools)                   | The board app's `owner/repo`: kept checked out at its newest main in `<clone>.tools`, for runs' `pnpm task` and `pnpm nit` |
 | `RUNNER_LOG_DIR`                             | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers                                                                    |
 | `RUNNER_IDLE_MINUTES`                        | `45`                                     | Minutes without output before a run is stopped                                                               |
-| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts; without it, Sandbox time isn't recorded for Settings   |
+| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts and usage readings; without it, Sandbox time isn't recorded for Settings |
 | `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
 | `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
 | `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |

@@ -45,7 +45,13 @@ import { readRegistry, projectFor, type RunnerRegistry } from "./registry"
 import { evaluateRequest, VERCEL_PERSON, type Trust } from "./requests"
 import { type Control, Run, type RunDeps, type RunOutcome } from "./run"
 import { Slots } from "./slots"
-import { parseClaudeUsage, UsagePublisher } from "./usage"
+import {
+  boardUsageSink,
+  parseClaudeUsage,
+  storeUsageSink,
+  UsagePublisher,
+  type UsageStore,
+} from "./usage"
 import type {
   AntigravityUsage,
   ClaudeUsage,
@@ -112,6 +118,11 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   readClaudeUsage?: () => Promise<ClaudeUsage>
   claudeUsageIntervalMs?: number
   usageIntervalMs?: number
+  /**
+   * The session store, when the runner has one: usage readings go to one file
+   * per machine there instead of a reply on the machine thread (ABR-14).
+   */
+  usageStore?: UsageStore
   /** Interval between periodic machine heartbeats (§14.9: 5 minutes). */
   heartbeatMs?: number
   /** How long to wait before following the board again after the feed fails. */
@@ -225,8 +236,9 @@ export class Runner {
     this.now = options.now ?? (() => new Date())
     this.log = options.log ?? ((line) => console.log(line))
     this.usage = new UsagePublisher(
-      options.board,
-      () => this.registry?.machineThread?.id,
+      options.usageStore
+        ? storeUsageSink(options.usageStore, options.machine)
+        : boardUsageSink(options.board, () => this.registry?.machineThread?.id),
       this.now,
       this.log
     )

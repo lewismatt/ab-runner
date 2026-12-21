@@ -9,13 +9,19 @@ import {
   readAntigravityUsage,
   readClaudeUsage,
   readCodexUsage,
+  boardUsageSink,
+  sameReading,
+  storeUsageSink,
   UsagePublisher,
+  type UsageStore,
 } from "../src/usage"
 import { createMemoryRunnerBoard } from "../src/board/testing"
 import {
   readUsage,
   USAGE_PREFIX,
   usageFresh,
+  usageKey,
+  usageSnapshot,
 } from "@ab-runner/protocol/runs/usage"
 
 const asOf = "2026-12-16T12:00:00.000Z"
@@ -281,7 +287,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     )
     expect(older?.antigravity ?? null).toBeNull()
   })
-  it("persists both sources on the machine thread without labels and recovers after restart", async () => {
+  it("keeps one usage reply on the machine thread without labels, edits it, and recovers after restart", async () => {
     const memory = createMemoryRunnerBoard()
     try {
       const root = await memory.team.post("agent-board/projects", {
@@ -290,8 +296,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       })
       const make = () =>
         new UsagePublisher(
-          memory.board,
-          () => root.id,
+          boardUsageSink(memory.board, () => root.id),
           () => new Date(asOf),
           () => {}
         )
@@ -299,6 +304,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await make().update("codex", parseCodexUsage(codex, asOf)!)
       await make().update("antigravity", parseAntigravityUsage(agy, asOf)!)
       const replies = (await memory.board.thread(root.id)).replies
+      // One reply, edited by each write after the first (ABR-14).
+      expect(replies).toHaveLength(1)
       const latest = replies.at(-1)!
       expect(latest.labels).toEqual({})
       const snapshot = readUsage(latest.text)!
@@ -319,9 +326,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       })
       const readThread = memory.board.thread.bind(memory.board)
       const thread = vi.spyOn(memory.board, "thread")
+      const sink = boardUsageSink(memory.board, () => root.id)
+      const write = vi.spyOn(sink, "write")
       const publisher = new UsagePublisher(
-        memory.board,
-        () => root.id,
+        sink,
         () => new Date(asOf),
         () => {}
       )
@@ -339,14 +347,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       })
       await publisher.initialize()
       expect(thread).toHaveBeenCalledTimes(1)
-      expect((await readThread(root.id)).replies).toHaveLength(2)
+      expect(write).toHaveBeenCalledTimes(2)
       await publisher.update("claude", {
         ...value,
         asOf: "2026-12-16T13:00:00.000Z",
       })
+      expect(write).toHaveBeenCalledTimes(3)
       const replies = (await readThread(root.id)).replies
-      expect(replies).toHaveLength(3)
-      expect(readUsage(replies.at(-1)!.text)?.claude?.asOf).toBe(
+      expect(replies).toHaveLength(1)
+      expect(readUsage(replies[0].text)?.claude?.asOf).toBe(
         "2026-12-16T13:00:00.000Z"
       )
       await publisher.update("claude", {
@@ -354,9 +363,117 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         asOf: "2026-12-16T13:01:00.000Z",
         status: "rejected",
       })
-      expect((await readThread(root.id)).replies).toHaveLength(4)
+      expect(write).toHaveBeenCalledTimes(4)
+      expect((await readThread(root.id)).replies).toHaveLength(1)
     } finally {
       await memory.close()
     }
+  })
+  it("writes only when a figure moves by a whole point (ABR-14)", () => {
+    const window = (usedPercent: number) => ({ usedPercent, resetsAt: null })
+    const agy = (fiveHour: number) => ({
+      asOf,
+      groups: [{ name: "Gemini", fiveHour: window(fiveHour), weekly: null }],
+    })
+    expect(sameReading(agy(41.2), { ...agy(41.4), asOf: "later" })).toBe(true)
+    expect(sameReading(agy(41.2), agy(42.1))).toBe(false)
+    const claudeReading = parseClaudeUsage(claude, asOf)!
+    expect(
+      sameReading(
+        { ...claudeReading, utilization: 0.412 },
+        { ...claudeReading, utilization: 0.414 }
+      )
+    ).toBe(true)
+    expect(
+      sameReading(
+        { ...claudeReading, utilization: 0.41 },
+        { ...claudeReading, utilization: 0.43 }
+      )
+    ).toBe(false)
+    expect(sameReading(agy(41), { ...agy(41), groups: [] })).toBe(false)
+  })
+  it("edits the newest of a thread's older usage replies, and posts anew when it can't", async () => {
+    const memory = createMemoryRunnerBoard()
+    try {
+      const root = await memory.team.post("agent-board/projects", {
+        text: "machine",
+      })
+      const old = (at: string) =>
+        USAGE_PREFIX +
+        JSON.stringify({ asOf: at, codex: null, claude: null, other: null })
+      await memory.board.reply(root.id, old("2026-12-16T10:00:00.000Z"), {})
+      const newest = await memory.board.reply(
+        root.id,
+        old("2026-12-16T11:00:00.000Z"),
+        {}
+      )
+      const publisher = new UsagePublisher(
+        boardUsageSink(memory.board, () => root.id),
+        () => new Date(asOf),
+        () => {}
+      )
+      await publisher.update("claude", parseClaudeUsage(claude, asOf)!)
+      let replies = (await memory.board.thread(root.id)).replies
+      expect(replies).toHaveLength(2)
+      expect(replies[1].id).toBe(newest.id)
+      expect(readUsage(replies[1].text)?.claude?.status).toBe("allowed")
+      // A newer usage reply the runner can't edit (someone else's): the next
+      // write posts its own and edits that one from then on.
+      await memory.team
+        .as("someone")
+        .reply(root.id, { text: old("2026-12-16T12:01:00.000Z") })
+      const again = new UsagePublisher(
+        boardUsageSink(memory.board, () => root.id),
+        () => new Date(asOf),
+        () => {}
+      )
+      await again.update("claude", {
+        ...parseClaudeUsage(claude, asOf)!,
+        asOf: "2026-12-16T12:05:00.000Z",
+        status: "rejected",
+      })
+      await again.update("claude", {
+        ...parseClaudeUsage(claude, asOf)!,
+        asOf: "2026-12-16T12:06:00.000Z",
+        status: "allowed",
+      })
+      replies = (await memory.board.thread(root.id)).replies
+      expect(replies).toHaveLength(4)
+      expect(readUsage(replies.at(-1)!.text)?.claude?.status).toBe("allowed")
+    } finally {
+      await memory.close()
+    }
+  })
+  it("keeps the snapshot in the session store and nothing on the board when it has one", async () => {
+    const files = new Map<string, string>()
+    const store: UsageStore = {
+      get: async (key) => files.get(key) ?? null,
+      put: async (key, body) => void files.set(key, body),
+    }
+    const make = () =>
+      new UsagePublisher(
+        storeUsageSink(store, "linux1"),
+        () => new Date(asOf),
+        () => {}
+      )
+    const first = make()
+    await first.initialize()
+    await first.update("codex", parseCodexUsage(codex, asOf)!)
+    expect([...files.keys()]).toEqual([usageKey("linux1")])
+    expect(usageKey("linux1")).toBe("usage/linux1.json")
+    // A restarted runner reads the stored reading back and skips the same one.
+    const get = vi.spyOn(store, "get")
+    const put = vi.spyOn(store, "put")
+    const second = make()
+    expect(await second.observedAt("codex")).toBe(asOf)
+    await second.update("codex", {
+      ...parseCodexUsage(codex, asOf)!,
+      asOf: "2026-12-16T12:05:00.000Z",
+    })
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(put).not.toHaveBeenCalled()
+    const stored = usageSnapshot(JSON.parse(files.get(usageKey("linux1"))!))
+    expect(stored?.codex?.plan).toBe("plus")
+    expect(JSON.stringify(stored)).not.toContain("secret")
   })
 })

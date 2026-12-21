@@ -293,53 +293,156 @@ export async function readCodexUsage(
     child.kill()
   }
 }
-
+import { get, put } from "@vercel/blob"
 import {
   readUsage,
   USAGE_PREFIX,
+  usageKey,
+  usageSnapshot,
   type UsageSnapshot,
 } from "@ab-runner/protocol/runs/usage"
 import type { RunnerBoard } from "./board"
 
 export type UsageProvider = "codex" | "claude" | "antigravity"
 
-/** Serialize writes and recover the latest published observation after a restart. */
-/** Whether two readings say the same, whenever each was taken. */
-const sameReading = (a: object, b: object) => {
-  const values = (u: object) =>
-    JSON.stringify(Object.entries(u).filter(([key]) => key !== "asOf"))
-  return values(a) === values(b)
+/**
+ * Where a machine's latest usage snapshot lives (ABR-14): one file in the
+ * session store, or one reply on the machine thread that each write edits.
+ */
+export type UsageSink = {
+  /** Names the place; a new value (another machine thread) reloads. Undefined: not reachable yet. */
+  where(): string | undefined
+  read(): Promise<UsageSnapshot | null>
+  write(snapshot: UsageSnapshot): Promise<void>
 }
 
+/** A key-value store: the private session store, or a fake in tests. */
+export type UsageStore = {
+  get(key: string): Promise<string | null>
+  put(key: string, body: string): Promise<void>
+}
+
+/** The private session store (RUNNER_BLOB_TOKEN), as the month ledgers use it. */
+export function blobUsageStore(token: string): UsageStore {
+  return {
+    async get(key) {
+      const result = await get(key, {
+        token,
+        access: "private",
+        useCache: false,
+      })
+      if (!result || result.statusCode !== 200 || !result.stream) return null
+      return new Response(result.stream).text()
+    },
+    async put(key, body) {
+      await put(key, body, {
+        access: "private",
+        token,
+        contentType: "application/json",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+      })
+    },
+  }
+}
+
+/** The machine's snapshot as one store file, overwritten by each write; nothing on the board. */
+export function storeUsageSink(store: UsageStore, machine: string): UsageSink {
+  const key = usageKey(machine)
+  return {
+    where: () => key,
+    async read() {
+      const text = await store.get(key)
+      if (text === null) return null
+      try {
+        return usageSnapshot(JSON.parse(text))
+      } catch {
+        return null
+      }
+    },
+    write: (snapshot) => store.put(key, JSON.stringify(snapshot)),
+  }
+}
+
+/**
+ * Without a store: the newest usage reply on the machine thread, edited in
+ * place. A thread from before ABR-14 holds many; the newest is the one kept.
+ * When the reply can't be edited (deleted, or not the runner's), the next
+ * write posts a new one and edits that from then on.
+ */
+export function boardUsageSink(
+  board: RunnerBoard,
+  thread: () => string | undefined
+): UsageSink {
+  let reply: string | undefined
+  return {
+    where: thread,
+    async read() {
+      const id = thread()
+      if (!id) return null
+      const { replies } = await board.thread(id)
+      const newest = replies
+        .filter((r) => !r.deleted)
+        .map((r) => ({ id: r.id, snapshot: readUsage(r.text) }))
+        .filter((r) => r.snapshot !== null)
+        .at(-1)
+      reply = newest?.id
+      return newest?.snapshot ?? null
+    },
+    async write(snapshot) {
+      const id = thread()
+      if (!id) return
+      const text = USAGE_PREFIX + JSON.stringify(snapshot)
+      if (reply && (await board.edit(reply, text))) return
+      reply = (await board.reply(id, text, {})).id
+    },
+  }
+}
+
+/**
+ * Whether two readings agree to the whole percentage point, whenever each was
+ * taken: smaller moves aren't worth a write (ABR-14).
+ */
+export const sameReading = (a: object, b: object) => {
+  const figures = (u: object) =>
+    JSON.stringify(u, (key, value: unknown) =>
+      key === "asOf"
+        ? undefined
+        : key === "usedPercent" && typeof value === "number"
+          ? Math.round(value)
+          : key === "utilization" && typeof value === "number"
+            ? Math.round(value * 100)
+            : value
+    )
+  return figures(a) === figures(b)
+}
+
+/** An unchanged reading is still written after this long, so its time stays fresh. */
+const REFRESH_MS = 60 * 60 * 1000
+
+/** Serialize writes and recover the latest published observation after a restart. */
 export class UsagePublisher {
   private work: Promise<void> = Promise.resolve()
-  private loadedThread: string | undefined
+  private loaded: string | undefined
   private snapshot: UsageSnapshot | null = null
   private observed: Partial<Record<UsageProvider, string>> = {}
   constructor(
-    private board: RunnerBoard,
-    private thread: () => string | undefined,
+    private sink: UsageSink,
     private now: () => Date,
     private log: (message: string) => void
   ) {}
-  private async load(id: string) {
-    if (this.loadedThread === id) return
-    const { replies } = await this.board.thread(id)
-    this.snapshot =
-      replies
-        .filter((r) => !r.deleted)
-        .map((r) => readUsage(r.text))
-        .filter((s): s is UsageSnapshot => s !== null)
-        .at(-1) ?? null
+  private async load(where: string) {
+    if (this.loaded === where) return
+    this.snapshot = await this.sink.read()
     this.observed = {}
-    this.loadedThread = id
+    this.loaded = where
   }
   initialize(): Promise<void> {
     this.work = this.work
       .then(async () => {
-        const id = this.thread()
-        if (!id) return
-        await this.load(id)
+        const where = this.sink.where()
+        if (!where) return
+        await this.load(where)
         if (this.snapshot) return
         const snapshot: UsageSnapshot = {
           asOf: this.now().toISOString(),
@@ -348,7 +451,7 @@ export class UsagePublisher {
           antigravity: null,
           other: null,
         }
-        await this.board.reply(id, USAGE_PREFIX + JSON.stringify(snapshot), {})
+        await this.sink.write(snapshot)
         this.snapshot = snapshot
       })
       .catch((error) =>
@@ -364,22 +467,21 @@ export class UsagePublisher {
   ): Promise<void> {
     this.work = this.work
       .then(async () => {
-        const id = this.thread()
-        if (!id) return
-        await this.load(id)
+        const where = this.sink.where()
+        if (!where) return
+        await this.load(where)
         const old = this.snapshot
         const previous = old?.[provider]
         const observedAt = this.observed[provider] ?? previous?.asOf
         if (observedAt && Date.parse(observedAt) > Date.parse(value.asOf))
           return
-        if (previous) {
-          if (
-            sameReading(previous, value) &&
-            Date.parse(value.asOf) - Date.parse(previous.asOf) < 60 * 60 * 1000
-          ) {
-            this.observed[provider] = value.asOf
-            return
-          }
+        if (
+          previous &&
+          sameReading(previous, value) &&
+          Date.parse(value.asOf) - Date.parse(previous.asOf) < REFRESH_MS
+        ) {
+          this.observed[provider] = value.asOf
+          return
         }
         const snapshot: UsageSnapshot = {
           asOf: this.now().toISOString(),
@@ -389,7 +491,7 @@ export class UsagePublisher {
           other: null,
           [provider]: value,
         }
-        await this.board.reply(id, USAGE_PREFIX + JSON.stringify(snapshot), {})
+        await this.sink.write(snapshot)
         this.snapshot = snapshot
         this.observed[provider] = value.asOf
       })
@@ -400,16 +502,16 @@ export class UsagePublisher {
       )
     return this.work
   }
-  /** Last observation, null if none, undefined if the thread is unavailable. */
+  /** Last observation, null if none, undefined if the snapshot is unreachable. */
   async observedAt(
     provider: UsageProvider
   ): Promise<string | null | undefined> {
     let at: string | null | undefined
     await (this.work = this.work
       .then(async () => {
-        const id = this.thread()
-        if (!id) return
-        await this.load(id)
+        const where = this.sink.where()
+        if (!where) return
+        await this.load(where)
         at = this.observed[provider] ?? this.snapshot?.[provider]?.asOf ?? null
       })
       .catch((error) =>

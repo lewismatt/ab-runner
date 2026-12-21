@@ -204,6 +204,21 @@ export class RunnerBoard {
     return this.self.reply(id, { text, labels })
   }
 
+  /**
+   * Rewrites a reply as the runner's own profile: the machine's usage reply
+   * (ABR-14). False when the board refuses (deleted, or someone else's), so
+   * the caller posts a new one; a failed connection still throws.
+   */
+  async edit(id: string, text: string): Promise<boolean> {
+    try {
+      await this.self.edit(id, text)
+      return true
+    } catch (error) {
+      if (error instanceof BoardError) return false
+      throw error
+    }
+  }
+
   /** Adds labels to a message as the runner's own profile: `transcript` on its session reply (AB-69). */
   async labelMessage(id: string, set: Record<string, string>): Promise<void> {
     await this.self.label(id, { set })
