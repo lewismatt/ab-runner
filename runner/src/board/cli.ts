@@ -1,15 +1,9 @@
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 
-/** npm can hoist the CLI outside the installed runner's directory. */
+/** The release bundles the CLI alongside the runner; source uses the workspace CLI. */
 export function localCli(url: string) {
   const command = import.meta.filename.endsWith(".mjs")
-    ? [
-        process.execPath,
-        fileURLToPath(
-          new URL("./cli.mjs", import.meta.resolve("@vercel/board"))
-        ),
-      ]
+    ? [process.execPath, join(import.meta.dirname, "vb.mjs")]
     : [join(import.meta.dirname, "../../node_modules/.bin/vb")]
   return [...command, "--url", url]
 }

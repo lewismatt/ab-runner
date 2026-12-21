@@ -19,9 +19,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git gh ca-certi
  && npm install -g pnpm@11.25.0 vercel@69.4.0 @anthropic-ai/claude-code agent-browser
 WORKDIR /opt/board
 COPY --from=package /src/runner/dist ./
-RUN npm install --omit=dev && chmod -R a+rX /opt/board \
+RUN chmod -R a+rX /opt/board \
  && git config --system credential.https://github.com.helper '!gh auth git-credential'
-ENV PATH="/opt/board/node_modules/.bin:${PATH}" RUNNER_BOARD_CLI=vb
+ENV PATH="/opt/board/bin:${PATH}" RUNNER_BOARD_CLI=vb
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium RUNNER_PORTABLE=on RUNNER_OUTPUT=push RUNNER_GRACE_SECONDS=30 RUNNER_HEALTH_PORT=8080
 USER agent
 WORKDIR /home/agent

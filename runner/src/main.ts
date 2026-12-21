@@ -37,6 +37,11 @@ import { DEFAULT_PRUNE_TIMEOUT_MS, Runner, RUNNER_VERSION } from "./runner"
 import { blobSink, dirSink, Transcripts } from "./transcripts"
 import { startRunnerServer, type RunningWebServer } from "./web/server"
 
+if (process.argv.includes("--version")) {
+  console.log(RUNNER_VERSION)
+  process.exit(0)
+}
+
 if (process.argv.includes("--check")) {
   const report = await checkEnvironment(process.env, {
     harnesses: harnessesArg(process.argv),

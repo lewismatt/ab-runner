@@ -31,5 +31,3 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - run: (cd runner/dist && npm pack --dry-run)
-      - run: (cd packages/protocol && npm pack --dry-run)

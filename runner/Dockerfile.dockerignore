@@ -15,6 +15,5 @@ runner/**
 !runner/package.json
 !runner/src/
 !runner/scripts/package.mjs
-!runner/scripts/overrides.mjs
 !runner/LICENSE
 !runner/README.md

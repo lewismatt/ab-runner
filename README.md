@@ -45,30 +45,67 @@ monthly cap that starts at $0.
 
 ## Install
 
-The runner needs Linux, Node 24, git, the GitHub CLI and the harness CLIs you
-enable. Run it as a dedicated, unprivileged user, never root.
+The runner needs Linux and Node 24. The release includes the JavaScript SDKs and
+its local-board CLI. Git, the GitHub CLI, pnpm, Vercel CLI, browser and enabled
+harness CLIs are separate tools needed to run jobs. Run it as a dedicated,
+unprivileged user, never root.
 
-npm ignores a package's `overrides` when it is installed as a dependency, so
-install the package as the service folder itself:
-
-```sh
-mkdir -p "$HOME/board-service" && cd "$HOME/board-service"
-npm pack @ab-runner/runner
-tar -xzf ab-runner-*.tgz --strip-components=1
-npm install --omit=dev
-ln -sf ../../runner/src/main.mjs node_modules/.bin/ab-runner
-```
-
-Then check the machine. `--check` verifies every tool and sign-in the enabled
-harnesses need and prints the exact fix for anything missing, never a secret:
+Install the latest release (requires curl, tar and sha256sum):
 
 ```sh
-RUNNER_MACHINE=linux1 RUNNER_TEAM=<team> RUNNER_APP_PROJECT_ID=prj_... \
-  node node_modules/.bin/ab-runner --check
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh | sh
 ```
 
-`runner/systemd/` has a service unit and a root-owned socket for the live view,
-and `runner/Dockerfile` builds an image that runs the runner in a container.
+Or pin an exact version:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.1.0/install.sh | sh -s -- v0.1.0
+```
+
+Each install verifies the release's SHA256 checksum and selects the version under
+`~/.local/lib/ab-runner/<version>` by linking `~/.local/bin/ab-runner` to its
+executable. Add `~/.local/bin` to `PATH` if needed. `AB_RUNNER_PREFIX` can
+select another prefix (for instance for a scratch install). With an explicit
+version, `AB_RUNNER_RELEASE_BASE` can point to a local `file://` directory that
+contains the archive and its `.sha256` file.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+ab-runner --version
+RUNNER_MACHINE=linux1 RUNNER_TEAM=your-team RUNNER_APP_PROJECT_ID=prj_... \
+  ab-runner --check
+```
+
+`--check` verifies the tools and sign-ins the enabled harnesses need and prints
+fixes for missing items without revealing credentials. It exits nonzero until
+all required checks pass.
+
+### Upgrade and rollback
+
+Re-run the latest or pinned installer to select a new version. Running services
+continue using their current version until restarted. Drain and restart the
+service after changing the link. Previous versions stay on disk, so rollback
+can select one without downloading it again:
+
+```sh
+ln -sfnT "$HOME/.local/lib/ab-runner/0.1.0/runner/src/main.mjs" "$HOME/.local/bin/ab-runner"
+ab-runner --version
+```
+
+`runner/systemd/` in the source repository has a service unit and a root-owned
+socket for the live view. For a release install using that unit, add a drop-in
+with `sudo systemctl edit ab-runner.service`:
+
+```ini
+[Service]
+WorkingDirectory=/home/agent
+ExecStart=
+ExecStart=/home/agent/.local/bin/ab-runner
+```
+
+Keep the environment file and drain settings from the unit. The service user
+must own the installation. `runner/Dockerfile` builds an image for container
+deployments.
 
 ## Configure
 
@@ -120,6 +157,13 @@ pnpm typecheck
 pnpm test            # an in-memory board and fake harness CLIs; no server
 pnpm build           # the protocol package's dist and the runner's bundle
 ```
+
+## Release
+
+Update `runner/package.json` (and the lockfile if needed), then push the matching
+`v<version>` tag. The release workflow builds the bundle with the locked
+dependencies, checks an isolated install, and attaches `ab-runner-<version>.tar.gz`
+and `ab-runner-<version>.tar.gz.sha256` to the GitHub Release.
 
 ## Security
 

@@ -3,10 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
-import {
-  machineStatus,
-  parseMachine,
-} from "@ab-runner/protocol/runs/settings"
+import { machineStatus, parseMachine } from "@ab-runner/protocol/runs/settings"
 import {
   createMemoryRunnerBoard,
   type MemoryRunnerBoard,

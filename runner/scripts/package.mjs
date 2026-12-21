@@ -1,63 +1,55 @@
 import { build } from "esbuild"
-import { chmod, cp, mkdir, readFile, writeFile } from "node:fs/promises"
-import pkg from "../package.json" with { type: "json" }
-import { npmOverrides } from "./overrides.mjs"
+import { chmod, cp, mkdir, rm, symlink, writeFile } from "node:fs/promises"
+import { isBuiltin } from "node:module"
+import { fileURLToPath } from "node:url"
 
-// Bundle shared TypeScript, leaving the SDKs to Node's conditional exports.
-const entry = "runner/src/main.mjs"
-await build({
-  entryPoints: ["src/main.ts"],
-  outfile: "dist/" + entry,
-  bundle: true,
-  platform: "node",
-  target: "node24",
-  format: "esm",
-  external: ["@vercel/board", "@vercel/blob"],
-  conditions: ["react-server"],
-  // Bundled CommonJS (undici, through @vercel/sandbox) calls require() for
-  // Node's own modules, which an ES module only has through createRequire.
-  banner: {
-    js: [
-      "#!/usr/bin/env node",
-      'import { createRequire as __abCreateRequire } from "node:module"',
-      "const require = __abCreateRequire(import.meta.url)",
-    ].join("\n"),
-  },
-})
-await chmod("dist/" + entry, 0o755)
-await cp("../skills", "dist/skills", { recursive: true, dereference: true })
-await mkdir("dist/runner", { recursive: true })
+// The runner and the board CLI it uses for local claims need no installed SDKs.
+// Keep their entry points separate so paths relative to import.meta.dirname
+// still resolve to the shipped skills and CLI.
+await rm("dist", { recursive: true, force: true })
+const cli = fileURLToPath(
+  new URL("./dist/cli.mjs", import.meta.resolve("@vercel/board/package.json"))
+)
+for (const [source, name] of [
+  ["src/main.ts", "main"],
+  [cli, "vb"],
+]) {
+  const outfile = `dist/runner/src/${name}.mjs`
+  const { metafile } = await build({
+    entryPoints: [source],
+    outfile,
+    bundle: true,
+    platform: "node",
+    target: "node24",
+    format: "esm",
+    conditions: ["react-server"],
+    metafile: true,
+    // The SDK's CLI already has a shebang. Bundled CommonJS (undici, through
+    // @vercel/sandbox) calls require() for Node's own modules.
+    banner: {
+      js: [
+        ...(name === "main" ? ["#!/usr/bin/env node"] : []),
+        'import { createRequire as __abCreateRequire } from "node:module"',
+        "const require = __abCreateRequire(import.meta.url)",
+      ].join("\n"),
+    },
+  })
+  for (const output of Object.values(metafile.outputs)) {
+    for (const dependency of output.imports) {
+      if (dependency.external && !isBuiltin(dependency.path)) {
+        throw new Error(`Unbundled dependency: ${dependency.path}`)
+      }
+    }
+  }
+  await chmod(outfile, 0o755)
+}
 await writeFile(
   "dist/runner/package.json",
-  JSON.stringify({ private: true, scripts: { start: "node src/main.mjs" } })
+  JSON.stringify({ private: true, scripts: { start: "node src/main.mjs" } }) +
+    "\n"
 )
+await mkdir("dist/bin")
+await symlink("../runner/src/vb.mjs", "dist/bin/vb")
+await cp("../skills", "dist/skills", { recursive: true, dereference: true })
 await cp("LICENSE", "dist/LICENSE")
 await cp("README.md", "dist/README.md")
-const { name, version, description, license, engines, dependencies } = pkg
-
-const overrides = npmOverrides(
-  await readFile(new URL("../../pnpm-workspace.yaml", import.meta.url), "utf8")
-)
-await writeFile(
-  "dist/package.json",
-  JSON.stringify({
-    name,
-    version,
-    description,
-    license,
-    repository: {
-      type: "git",
-      url: "git+https://github.com/lewismatt/ab-runner.git",
-      directory: "runner",
-    },
-    engines,
-    type: "module",
-    bin: { "ab-runner": entry },
-    files: ["skills", "runner"],
-    dependencies: {
-      "@vercel/board": dependencies["@vercel/board"],
-      "@vercel/blob": dependencies["@vercel/blob"],
-    },
-    ...(Object.keys(overrides).length ? { overrides } : {}),
-  })
-)

@@ -15,10 +15,7 @@ import {
   readMachines,
   type Retention,
 } from "@ab-runner/protocol/runs/settings"
-import {
-  readPolicy,
-  type DispatchMode,
-} from "@ab-runner/protocol/runs/policy"
+import { readPolicy, type DispatchMode } from "@ab-runner/protocol/runs/policy"
 import {
   readProfiles,
   type ProfileView,
