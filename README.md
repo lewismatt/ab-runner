@@ -158,6 +158,9 @@ pnpm test            # an in-memory board and fake harness CLIs; no server
 pnpm build           # the protocol package's dist and the runner's bundle
 ```
 
+Contributors and coding agents: read [AGENTS.md](AGENTS.md) first (tasks, ground rules, the
+protocol contract, and what never goes in this public repo).
+
 ## Release
 
 Update `runner/package.json` (and the lockfile if needed), then push the matching
