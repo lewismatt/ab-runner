@@ -67,6 +67,8 @@ export type RunnerConfig = {
   acceptOwnUser: boolean
   harnesses: string[]
   reposDir: string
+  /** The board app's `owner/repo`, for the board tools checkout (ABR-09); unset, runs get none. */
+  toolsRepo?: string
   logDir: string
   idleMinutes: number
   /** The board CLI the runner claims through, as the agent's CLI does. */
@@ -191,6 +193,11 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
   }
 
   const harnesses = parseHarnesses(env.RUNNER_HARNESSES)
+  const toolsRepo = env.RUNNER_TOOLS_REPO?.trim() ?? ""
+  if (toolsRepo && !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(toolsRepo))
+    throw new ConfigError(
+      "RUNNER_TOOLS_REPO must be the board app's GitHub owner/repo"
+    )
   for (const h of harnesses)
     if (!HARNESS_NAME.test(h))
       problems.push(`RUNNER_HARNESSES: "${h}" isn't a harness name`)
@@ -325,6 +332,7 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     acceptOwnUser: env.RUNNER_ACCEPT_OWN_USER?.trim() === "on",
     harnesses,
     reposDir: env.RUNNER_REPOS_DIR?.trim() || join(home, "repos"),
+    ...(toolsRepo ? { toolsRepo } : {}),
     logDir: env.RUNNER_LOG_DIR?.trim() || join(state, "ab-runner", "runs"),
     idleMinutes,
     boardCli: boardUrl ? localCli(boardUrl) : boardCommand(env, team),

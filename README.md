@@ -133,6 +133,7 @@ from the board.
 | `BOARD_URL`                                  | unset (the team board)                   | A board on `127.0.0.1` or `localhost`, for development                                                       |
 | `RUNNER_HARNESSES`                           | `claude`                                 | Harnesses enabled when the board's settings name none                                                        |
 | `RUNNER_REPOS_DIR`                           | `~/repos`                                | Clones, and their `.wt/` worktrees                                                                           |
+| `RUNNER_TOOLS_REPO`                          | unset (no board tools)                   | The board app's `owner/repo`: kept checked out at its newest main in `<clone>.tools`, for runs' `pnpm task` and `pnpm nit` |
 | `RUNNER_LOG_DIR`                             | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers                                                                    |
 | `RUNNER_IDLE_MINUTES`                        | `45`                                     | Minutes without output before a run is stopped                                                               |
 | `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts; without it, Sandbox time isn't recorded for Settings   |
@@ -149,7 +150,13 @@ from the board.
 2. The runner sees the request, checks it was written by the app for an admin,
    and checks the endpoint has a free slot and offers that model.
 3. It claims the task for the harness, makes a worktree on the task's branch
-   and writes a brief: the task, the latest review and how to hand off.
+   and writes a brief: the task, the latest review, how to hand off, and board
+   rules for filing follow-up work. With `RUNNER_TOOLS_REPO` set, it first
+   brings the board tools checkout to the board app's newest main (installing
+   its dependencies without scripts when the lockfile changed), and the brief
+   names that folder for `pnpm task` and `pnpm nit`; agents never pick a task
+   key. If the refresh fails, or the run is on another endpoint, the brief says
+   the tools aren't available instead, and so does the run's started status.
 4. It starts the CLI and streams its output to the run's log and, over the
    tailnet, to the board's live view.
 5. When the agent hands off, or stops, the runner records the session on the

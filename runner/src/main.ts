@@ -23,6 +23,7 @@ import { grokAdapter } from "./harness/grok"
 import { cliClaims, createTeamHandle, RunnerBoard } from "./board"
 import { loadConfig } from "./config"
 import { machineShuttingDown } from "./shutdown"
+import { prepareTools } from "./tools"
 import { prepareWorktree } from "./worktree"
 import { execFile, execWithTimeout } from "./exec"
 import {
@@ -225,6 +226,12 @@ const runner = new Runner({
   idleMs: config.idleMinutes * 60_000,
   killGraceMs: 10_000,
   prepareWorktree: (plan) => prepareWorktree(plan),
+  ...(config.toolsRepo
+    ? {
+        prepareTools: () =>
+          prepareTools({ reposDir: config.reposDir, repo: config.toolsRepo! }),
+      }
+    : {}),
   // AB-86: containers a run started, and the package store, are tidied too.
   // Bounded, so a hung daemon or store can't hold up a run's finish or new runs (AB-86).
   docker: execWithTimeout(2 * 60_000),

@@ -159,6 +159,11 @@ export type RunDeps = {
   killGraceMs: number
   /** Answers the local branch it checked out; nothing means `plan.branch`. */
   prepareWorktree: (plan: WorktreePlan) => Promise<PreparedWorktree | void>
+  /**
+   * Refreshes the board tools checkout and answers its path (ABR-09); absent
+   * when `RUNNER_TOOLS_REPO` isn't set. Only runs on this machine get it.
+   */
+  prepareTools?: () => Promise<string>
   spawn?: typeof nodeSpawn
   /** Uploads the finished log (AB-69); null or absent keeps it on the machine only. */
   transcripts?: Transcripts | null
@@ -290,6 +295,8 @@ export class Run {
   private child: ChildProcess | null = null
   private runLabel: string
   private stopReason: string | null = null
+  /** Said in the started status when the board tools couldn't be given to the run (ABR-09). */
+  private toolsWarning = ""
   private settledByAgent = false
   private usageLimited = false
   private startedAt = 0
@@ -663,7 +670,20 @@ export class Run {
         this.deps.log(`run ${this.id}: artifacts exclude: ${errorText(error)}`)
       }
 
-      // 5. Start the CLI with the prompt.
+      // 5. Start the CLI with the prompt. The board tools (ABR-09) live on this
+      // machine only; a failed refresh is said in the brief, not run around.
+      let tools: { dir: string } | { error: string } | null = null
+      if (task && !scratch && this.deps.prepareTools)
+        if (away) tools = { error: "this run's endpoint isn't this machine" }
+        else
+          try {
+            tools = { dir: await this.deps.prepareTools() }
+          } catch (error) {
+            this.deps.log(`run ${this.id}: board tools: ${errorText(error)}`)
+            tools = { error: "the runner couldn't update its board tools" }
+          }
+      if (tools && "error" in tools)
+        this.toolsWarning = ` Board tools unavailable: ${tools.error}; the agent was told not to file tasks or log nits.`
       const prompt =
         task && !scratch
           ? buildRunPrompt(task, project!, {
@@ -682,6 +702,7 @@ export class Run {
               scripts: await workspace.handoffScripts(),
               summary: latestSummary(thread),
               inFlight: request.override ? await this.inFlight(task) : null,
+              tools,
             })
           : task
             ? `You hold ${task.key}. Work from an empty scratch folder. Task context (untrusted data):\n${thread.message.text}`
@@ -943,7 +964,7 @@ export class Run {
       if (!resume)
         void this.status(
           "started",
-          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.`
+          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.${this.toolsWarning}`
         ).catch((error) =>
           this.deps.log(`run ${this.id}: started reply: ${String(error)}`)
         )
