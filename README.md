@@ -20,6 +20,7 @@ Licensed under [Apache-2.0](LICENSE).
 | `runner/`            | The daemon (`@ab-runner/runner`): it follows the board, claims, runs and records                                                                                         |
 | `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share (run requests, run labels, settings, endpoints, model catalogs, agent profiles, handoffs and tasks) |
 | `skills/`            | Instructions the runner gives an agent profile, such as the board orchestrator                                                                                              |
+| `compose.yaml`       | The default Docker install, with `.env.example` beside it                                                                                                                    |
 
 The board app itself is a separate, private Next.js app. Anything that writes the
 records in `@ab-runner/protocol` can drive this runner.
@@ -54,12 +55,90 @@ monthly cap that starts at $0.
 
 ## Install
 
-The runner needs Linux and Node 24. The release includes the JavaScript SDKs and
-its local-board CLI. Git, the GitHub CLI, pnpm, Vercel CLI, browser and enabled
-harness CLIs are separate tools needed to run jobs. Run it as a dedicated,
-unprivileged user, never root.
+Docker is the default install: no systemd unit, no dedicated Linux user and
+no host tool installs. The image carries Node 24, git, the GitHub and Vercel
+CLIs, pnpm, a browser and every harness CLI (Claude Code, Codex, Grok Build,
+Antigravity), and runs as an unprivileged user inside the container.
 
-Install the latest release (requires curl, tar and sha256sum):
+```sh
+git clone https://github.com/lewismatt/ab-runner.git
+cd ab-runner
+cp .env.example .env   # fill in machine, team, project id, git identity
+```
+
+Then sign in (next section) and start it with `docker compose up -d`. The
+runner cannot start before the board sign-in exists, so sign-ins use
+`docker compose run`, which works whether or not the container is up.
+
+`compose.yaml` pulls `ghcr.io/lewismatt/ab-runner:latest` (pin a release
+with `AB_RUNNER_VERSION` in `.env`), restarts it unless stopped, publishes
+no ports — the runner only calls out — and keeps sign-ins, clones and run
+logs in one named volume, so they survive recreate and upgrade.
+
+Sign in once, inside the container, for the board and each harness you
+enable in `RUNNER_HARNESSES`:
+
+```sh
+docker compose run --rm --entrypoint vercel ab-runner login
+docker compose run --rm --entrypoint gh ab-runner auth login --hostname github.com
+docker compose run --rm --entrypoint claude ab-runner   # complete login
+docker compose run --rm --entrypoint codex ab-runner login --device-auth
+docker compose run --rm --entrypoint grok ab-runner login --device-code
+docker compose run --rm --entrypoint agy ab-runner login --no-browser
+docker compose run --rm ab-runner --check
+docker compose up -d
+```
+
+`--check` verifies the tools and sign-ins the enabled harnesses need and
+prints fixes for missing items without revealing credentials. It exits
+nonzero until all required checks pass.
+
+Upgrade is `docker compose pull && docker compose up -d`; rollback is
+pinning the previous `AB_RUNNER_VERSION` and the same two commands. A stop
+drains: the runner starts no new run and exits once the runs going have
+ended, and `compose.yaml` gives that a long grace period before Docker
+kills it.
+
+### A second runner on the same host
+
+Nothing in the compose setup assumes it is the only runner on the machine.
+To run one alongside another install (for example a host/systemd runner),
+give it its own directory with its own `.env` and compose project name, a
+distinct `RUNNER_MACHINE`, and its own volume:
+
+```sh
+mkdir ab-runner-2 && cd ab-runner-2
+cp ../ab-runner/compose.yaml ../ab-runner/.env.example .
+cp .env.example .env   # distinct RUNNER_MACHINE, same team if you like
+docker compose -p ab-runner-2 up -d
+```
+
+The project name keeps the container and the `ab-runner-home` volume
+separate from the first runner's, no ports are published by either, and
+each machine name is picked per run on the board. Before a release
+publishes an image, build one locally and point `AB_RUNNER_IMAGE` at it:
+`docker build -f runner/Dockerfile -t ab-runner:dev .` from a checkout.
+
+### Isolation, plainly
+
+On a host install, every harness but Claude Code runs inside a bubblewrap
+box. Bubblewrap needs to create a user namespace, which Docker's default
+seccomp/AppArmor profiles block on some hosts, so the image runs in
+portable mode: the container is the isolation boundary, and concurrent runs
+share one user, home and credentials. That is weaker per run than the
+boxed host install, and stronger than running the daemon as your own user.
+Where the host allows it, `compose.yaml` documents an opt-in override
+(unconfined seccomp/AppArmor plus `RUNNER_PORTABLE=off`) that restores the
+per-run boxes; it weakens the container's own profile, so it is not the
+default.
+
+### Advanced: release tarball and systemd
+
+For a host install with per-run boxes and the tailnet live view, the
+release tarball still ships. The runner needs Linux and Node 24; git, the
+GitHub CLI, pnpm, Vercel CLI, browser and enabled harness CLIs are separate
+tools needed to run jobs. Run it as a dedicated, unprivileged user, never
+root.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh | sh
@@ -68,15 +147,16 @@ curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh
 Or pin an exact version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.1.1/install.sh | sh -s -- v0.1.1
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.2.0/install.sh | sh -s -- v0.2.0
 ```
 
-Each install verifies the release's SHA256 checksum and selects the version under
-`~/.local/lib/ab-runner/<version>` by linking `~/.local/bin/ab-runner` to its
-executable. Add `~/.local/bin` to `PATH` if needed. `AB_RUNNER_PREFIX` can
-select another prefix (for instance for a scratch install). With an explicit
-version, `AB_RUNNER_RELEASE_BASE` can point to a local `file://` directory that
-contains the archive and its `.sha256` file.
+Each install verifies the release's SHA256 checksum and selects the version
+under `~/.local/lib/ab-runner/<version>` by linking
+`~/.local/bin/ab-runner` to its executable. Add `~/.local/bin` to `PATH` if
+needed. `AB_RUNNER_PREFIX` can select another prefix (for instance for a
+scratch install). With an explicit version, `AB_RUNNER_RELEASE_BASE` can
+point to a local `file://` directory that contains the archive and its
+`.sha256` file.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -85,25 +165,17 @@ RUNNER_MACHINE=linux1 RUNNER_TEAM=your-team RUNNER_APP_PROJECT_ID=prj_... \
   ab-runner --check
 ```
 
-`--check` verifies the tools and sign-ins the enabled harnesses need and prints
-fixes for missing items without revealing credentials. It exits nonzero until
-all required checks pass.
-
-### Upgrade and rollback
-
-Re-run the latest or pinned installer to select a new version. Running services
-continue using their current version until restarted. Drain and restart the
-service after changing the link. Previous versions stay on disk, so rollback
-can select one without downloading it again:
+Re-run the installer to upgrade; running services keep their version until
+drained and restarted, and previous versions stay on disk for rollback:
 
 ```sh
-ln -sfnT "$HOME/.local/lib/ab-runner/0.1.0/runner/src/main.mjs" "$HOME/.local/bin/ab-runner"
+ln -sfnT "$HOME/.local/lib/ab-runner/0.1.1/runner/src/main.mjs" "$HOME/.local/bin/ab-runner"
 ab-runner --version
 ```
 
-`runner/systemd/` in the source repository has a service unit and a root-owned
-socket for the live view. For a release install using that unit, add a drop-in
-with `sudo systemctl edit ab-runner.service`:
+`runner/systemd/` in the source repository has a service unit and a
+root-owned socket for the live view. For a release install using that unit,
+add a drop-in with `sudo systemctl edit ab-runner.service`:
 
 ```ini
 [Service]
@@ -112,14 +184,15 @@ ExecStart=
 ExecStart=/home/agent/.local/bin/ab-runner
 ```
 
-Keep the environment file and drain settings from the unit. The service user
-must own the installation. `runner/Dockerfile` builds an image for container
-deployments.
+Keep the environment file and drain settings from the unit. The service
+user must own the installation.
 
 ## Configure
 
-Machine facts go in the service user's `~/.config/ab-runner/env`
-(`runner/env.example` lists them). Keep the file `0600`. The settings an admin
+Machine facts go in `.env` next to `compose.yaml` for the Docker install
+(`.env.example` lists the common ones), or in the service user's
+`~/.config/ab-runner/env` for a host install (`runner/env.example` lists
+them all). Keep either file private: it can hold tokens. The settings an admin
 changes from the board, such as slots, harnesses, models and profiles, are read
 from the board.
 
@@ -181,8 +254,9 @@ protocol contract, and what never goes in this public repo).
 
 Update `runner/package.json` (and the lockfile if needed), then push the matching
 `v<version>` tag. The release workflow builds the bundle with the locked
-dependencies, checks an isolated install, and attaches `ab-runner-<version>.tar.gz`
-and `ab-runner-<version>.tar.gz.sha256` to the GitHub Release.
+dependencies, checks an isolated install, attaches `ab-runner-<version>.tar.gz`
+and `ab-runner-<version>.tar.gz.sha256` to the GitHub Release, and publishes
+the multi-arch image as `ghcr.io/lewismatt/ab-runner:<version>` and `latest`.
 
 ## Security
 

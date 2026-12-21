@@ -69,6 +69,28 @@ export function checkoutInsideRepos(checkout: string, reposDir: string) {
   return own === repos || own.startsWith(repos + sep)
 }
 
+/**
+ * Portable mode is the container image (ABR-10): every tool ships in the
+ * image and sign-ins happen inside the container, so fix text that says
+ * `sudo apt install` or "as this user" would send the operator nowhere.
+ */
+export function portableMode(base: Env): boolean {
+  return base.RUNNER_PORTABLE?.trim() === "on"
+}
+
+function imageFix(tool: string): string {
+  return `${tool} ships in the runner image; pull a newer one (\`docker compose pull\`) or rebuild it — a missing tool means a stale or customised image.`
+}
+
+function execFix(command: string): string {
+  // `run`, not `exec`: before the first sign-in the runner itself cannot
+  // start, so there may be no running container to exec into. The volume
+  // is shared, so the sign-in lands where the runner will read it.
+  const [bin, ...args] = command.split(" ")
+  const tail = args.length ? ` ${args.join(" ")}` : ""
+  return `Sign in inside the container: \`docker compose run --rm --entrypoint ${bin} ab-runner${tail}\`.`
+}
+
 function checkCheckout(base: Env, home: string, checkout: string): CheckResult {
   const reposDir = base.RUNNER_REPOS_DIR?.trim() || join(home, "repos")
   if (checkoutInsideRepos(checkout, reposDir))
@@ -77,7 +99,9 @@ function checkCheckout(base: Env, home: string, checkout: string): CheckResult {
       status: "missing",
       required: true,
       message: `The runner runs from ${checkout}, inside RUNNER_REPOS_DIR (${reposDir}), where runs' clones live.`,
-      fix: 'Install the release as the service user (README, "Install") and point the unit at ~/.local/bin/ab-runner, or clone this repo outside RUNNER_REPOS_DIR (e.g. ~/ab-runner), install there, and point the unit\'s WorkingDirectory at its runner/ folder.',
+      fix: portableMode(base)
+        ? "Point RUNNER_REPOS_DIR at a folder in the volume (compose.yaml sets /home/agent/repos); the runner itself lives in the image, outside it."
+        : 'Install the release as the service user (README, "Install") and point the unit at ~/.local/bin/ab-runner, or clone this repo outside RUNNER_REPOS_DIR (e.g. ~/ab-runner), install there, and point the unit\'s WorkingDirectory at its runner/ folder.',
     }
   return {
     name: "checkout",
@@ -200,9 +224,12 @@ function hasChrome(
 
 async function checkNode(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
-  env: Env
+  env: Env,
+  portable: boolean
 ): Promise<CheckResult> {
-  const fix = `Install Node ${NODE_MAJOR} LTS and make it the first \`node\` on PATH (~/.local/bin or /usr/local/bin).`
+  const fix = portable
+    ? imageFix("Node")
+    : `Install Node ${NODE_MAJOR} LTS and make it the first \`node\` on PATH (~/.local/bin or /usr/local/bin).`
   if (!(await succeeds("node", ["--version"], env))) {
     return {
       name: "node",
@@ -231,7 +258,8 @@ async function checkNode(
 
 async function checkPnpm(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
-  env: Env
+  env: Env,
+  portable: boolean
 ): Promise<CheckResult> {
   const ok = await succeeds("pnpm", ["--version"], env)
   if (!ok) {
@@ -240,7 +268,9 @@ async function checkPnpm(
       status: "missing",
       required: true,
       message: "pnpm is missing or cannot run on PATH.",
-      fix: "Install pnpm (`corepack enable` or `npm i -g --prefix ~/.local pnpm`) and ensure it is on PATH.",
+      fix: portable
+        ? imageFix("pnpm")
+        : "Install pnpm (`corepack enable` or `npm i -g --prefix ~/.local pnpm`) and ensure it is on PATH.",
     }
   }
   return {
@@ -253,7 +283,8 @@ async function checkPnpm(
 
 async function checkGit(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
-  env: Env
+  env: Env,
+  portable: boolean
 ): Promise<CheckResult> {
   if (!(await succeeds("git", ["--version"], env))) {
     return {
@@ -261,7 +292,7 @@ async function checkGit(
       status: "missing",
       required: true,
       message: "git is missing or cannot run on PATH.",
-      fix: "Install Git (`sudo apt install git`).",
+      fix: portable ? imageFix("git") : "Install Git (`sudo apt install git`).",
     }
   }
   if (
@@ -294,7 +325,9 @@ async function checkGit(
       status: "missing",
       required: true,
       message: "git is installed but global user.name/user.email is not set.",
-      fix: 'Set `git config --global user.name "<name>"` and `git config --global user.email "<email>"`.',
+      fix: portable
+        ? "Set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in .env (see .env.example), then recreate the container."
+        : 'Set `git config --global user.name "<name>"` and `git config --global user.email "<email>"`.',
     }
   }
   return {
@@ -314,9 +347,12 @@ async function checkBoardCli(
   const bin = cli[0] ?? "vercel"
   const team = base.RUNNER_TEAM?.trim() || "<team>"
   const local = Boolean(base.BOARD_URL?.trim())
+  const portable = portableMode(base)
   const fix = local
     ? "Start the local board (`pnpm board:local`) and ensure `BOARD_URL` matches it."
-    : `Install Vercel CLI (\`npm i -g --prefix ~/.local vercel\`) and sign in with \`vercel login\`, then verify \`vercel --scope ${team} board whoami\`.`
+    : portable
+      ? `${imageFix("The Vercel CLI")} ${execFix("vercel login")}`
+      : `Install Vercel CLI (\`npm i -g --prefix ~/.local vercel\`) and sign in with \`vercel login\`, then verify \`vercel --scope ${team} board whoami\`.`
 
   if (!(await succeeds(bin, ["--version"], env))) {
     return {
@@ -337,7 +373,9 @@ async function checkBoardCli(
         : `board CLI is installed but not signed in for team ${team}.`,
       fix: local
         ? fix
-        : `Run \`vercel login\` as this user, then verify \`vercel --scope ${team} board whoami\`.`,
+        : portable
+          ? execFix("vercel login")
+          : `Run \`vercel login\` as this user, then verify \`vercel --scope ${team} board whoami\`.`,
     }
   }
   return {
@@ -352,7 +390,8 @@ async function checkBoardCli(
 
 async function checkGh(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
-  env: Env
+  env: Env,
+  portable: boolean
 ): Promise<CheckResult> {
   const ghEnv = reviewGitHubEnv(env)
   if (!(await succeeds("gh", ["--version"], ghEnv))) {
@@ -361,7 +400,9 @@ async function checkGh(
       status: "missing",
       required: true,
       message: "gh is missing or cannot run on PATH.",
-      fix: "Install GitHub CLI (`sudo apt install gh`) and sign in with `gh auth login --hostname github.com --with-token`.",
+      fix: portable
+        ? imageFix("gh")
+        : "Install GitHub CLI (`sudo apt install gh`) and sign in with `gh auth login --hostname github.com --with-token`.",
     }
   }
   const ok = await succeeds(
@@ -375,7 +416,9 @@ async function checkGh(
       status: "missing",
       required: true,
       message: "gh is installed but could not authenticate to github.com.",
-      fix: "Sign in with a fine-grained token (Contents/Pull requests RW, Metadata/Checks/Actions R): `gh auth login --hostname github.com --with-token`.",
+      fix: portable
+        ? execFix("gh auth login --hostname github.com")
+        : "Sign in with a fine-grained token (Contents/Pull requests RW, Metadata/Checks/Actions R): `gh auth login --hostname github.com --with-token`.",
     }
   }
   return {
@@ -389,6 +432,7 @@ async function checkGh(
 async function checkBrowser(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
   env: Env,
+  portable: boolean,
   home: string,
   exists: (path: string) => boolean,
   hasDirEntries: (path: string) => boolean
@@ -399,7 +443,9 @@ async function checkBrowser(
       status: "missing",
       required: true,
       message: "agent-browser is missing or cannot run on PATH.",
-      fix: "Install agent-browser: `npm i -g --prefix ~/.local agent-browser && agent-browser install`.",
+      fix: portable
+        ? imageFix("agent-browser")
+        : "Install agent-browser: `npm i -g --prefix ~/.local agent-browser && agent-browser install`.",
     }
   }
   if (!hasChrome(home, env, exists, hasDirEntries)) {
@@ -408,7 +454,9 @@ async function checkBrowser(
       status: "missing",
       required: true,
       message: "agent-browser is installed but Chrome was not found.",
-      fix: "Download Chrome for agent-browser: `agent-browser install`.",
+      fix: portable
+        ? imageFix("Chromium")
+        : "Download Chrome for agent-browser: `agent-browser install`.",
     }
   }
   return {
@@ -422,7 +470,8 @@ async function checkBrowser(
 async function checkBwrap(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
   env: Env,
-  required: boolean
+  required: boolean,
+  portable: boolean
 ): Promise<CheckResult> {
   const ok = await succeeds("/usr/bin/bwrap", ["--version"], env)
   if (!ok) {
@@ -433,7 +482,9 @@ async function checkBwrap(
       message: required
         ? "/usr/bin/bwrap is missing or cannot run (required for codex, grok, antigravity)."
         : "/usr/bin/bwrap is not installed (needed only for boxed harnesses).",
-      fix: "Install Bubblewrap: `sudo apt install bubblewrap`.",
+      fix: portable
+        ? "Bubblewrap ships in the image; per-run boxes also need the unconfined seccomp/AppArmor override in compose.yaml and RUNNER_PORTABLE=off, where the host allows them."
+        : "Install Bubblewrap: `sudo apt install bubblewrap`.",
     }
   }
   return {
@@ -450,6 +501,7 @@ async function checkHarness(
   base: Env,
   env: Env
 ): Promise<CheckResult> {
+  const portable = portableMode(base)
   if (name === "claude") {
     const cmd = base.RUNNER_CLAUDE_COMMAND?.trim() || "claude"
     if (!(await succeeds(cmd, ["--version"], env))) {
@@ -458,7 +510,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: `${cmd} is missing or cannot run on PATH.`,
-        fix: "Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`.",
+        fix: portable
+          ? imageFix("Claude Code")
+          : "Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`.",
       }
     }
     if (
@@ -475,7 +529,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: "claude is installed but not signed in.",
-        fix: "Sign in as this user: run `claude` and complete login.",
+        fix: portable
+          ? execFix("claude")
+          : "Sign in as this user: run `claude` and complete login.",
       }
     }
     return {
@@ -494,7 +550,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: `${cmd} is missing or cannot run on PATH.`,
-        fix: "Install Codex: `npm i -g --prefix ~/.local @openai/codex`.",
+        fix: portable
+          ? imageFix("Codex")
+          : "Install Codex: `npm i -g --prefix ~/.local @openai/codex`.",
       }
     }
     if (!(await succeeds(cmd, ["login", "status"], env))) {
@@ -503,7 +561,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: "codex is installed but not signed in.",
-        fix: "Sign in as this user: `codex login --device-auth`.",
+        fix: portable
+          ? execFix("codex login --device-auth")
+          : "Sign in as this user: `codex login --device-auth`.",
       }
     }
     return {
@@ -522,7 +582,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: `${cmd} is missing or cannot run on PATH.`,
-        fix: "Install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`.",
+        fix: portable
+          ? imageFix("The Antigravity CLI")
+          : "Install Antigravity CLI: `curl -fsSL https://antigravity.google/cli/install.sh | bash`.",
       }
     }
     if (!(await succeeds(cmd, ["login", "--status"], env))) {
@@ -531,7 +593,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: "agy is installed but not signed in.",
-        fix: "Sign in as this user: `agy login --no-browser`.",
+        fix: portable
+          ? execFix("agy login --no-browser")
+          : "Sign in as this user: `agy login --no-browser`.",
       }
     }
     return {
@@ -549,7 +613,9 @@ async function checkHarness(
         status: "missing",
         required: true,
         message: "grok is missing or cannot run on PATH.",
-        fix: "Install Grok Build: `npm i -g --prefix ~/.local @xai-official/grok && grok login --device-code`.",
+        fix: portable
+          ? `${imageFix("Grok Build")} ${execFix("grok login --device-code")}`
+          : "Install Grok Build: `npm i -g --prefix ~/.local @xai-official/grok && grok login --device-code`.",
       }
     }
     return {
@@ -638,17 +704,17 @@ export async function checkEnvironment(
   ]
   // The other standard harnesses are reported, but nobody enabled them here.
   const others = STANDARD_HARNESSES.filter((h) => !enabled.includes(h))
-  const needsBwrap =
-    base.RUNNER_PORTABLE !== "on" && enabled.some((h) => BOXED_HARNESSES.has(h))
+  const portable = portableMode(base)
+  const needsBwrap = !portable && enabled.some((h) => BOXED_HARNESSES.has(h))
 
   const results: (CheckResult | CheckResult[] | null)[] = await Promise.all([
-    checkNode(succeeds, env),
-    checkPnpm(succeeds, env),
-    checkGit(succeeds, env),
+    checkNode(succeeds, env, portable),
+    checkPnpm(succeeds, env, portable),
+    checkGit(succeeds, env, portable),
     checkBoardCli(succeeds, base, env),
-    checkGh(succeeds, env),
-    checkBrowser(succeeds, env, home, exists, hasDirEntries),
-    checkBwrap(succeeds, env, needsBwrap),
+    checkGh(succeeds, env, portable),
+    checkBrowser(succeeds, env, portable, home, exists, hasDirEntries),
+    checkBwrap(succeeds, env, needsBwrap, portable),
     ...enabled.map((h) => checkHarness(h, succeeds, base, env)),
     ...others.map(async (h) =>
       notEnabled(await checkHarness(h, succeeds, base, env))

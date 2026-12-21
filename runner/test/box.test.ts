@@ -10,6 +10,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
 import { boxArgs, writableDirs } from "../src/harness/box"
+import { bwrapPath } from "../src/harness/shared"
 import { checkGitHubCli } from "../src/github"
 
 const HOME = "/home/agent"
@@ -241,5 +242,21 @@ describe.skipIf(!bwrap)("the box under bubblewrap (AB-101)", () => {
       { command: "/usr/bin/bwrap", runner: logs }
     )
     expect(result.ok).toBe(true)
+  })
+})
+
+describe("portable mode is always unboxed (ABR-10)", () => {
+  it("skips bubblewrap when RUNNER_PORTABLE=on, even if it is installed", () => {
+    // The image installs bubblewrap, but Docker's default seccomp/AppArmor
+    // profiles refuse its user namespace; portable mode must not invoke it.
+    expect(bwrapPath({ RUNNER_PORTABLE: "on" }, () => true)).toBe("")
+    expect(bwrapPath({ RUNNER_PORTABLE: "on" }, () => false)).toBe("")
+  })
+
+  it("uses bubblewrap outside portable mode", () => {
+    expect(bwrapPath({ RUNNER_PORTABLE: "off" }, () => true)).toBe(
+      "/usr/bin/bwrap"
+    )
+    expect(bwrapPath({}, () => true)).toBe("/usr/bin/bwrap")
   })
 })
