@@ -31,6 +31,10 @@ Harnesses: Claude Code, Codex, Grok Build and Antigravity, each through its own
 unmodified CLI and its own sign-in. Every harness but Claude Code runs inside a
 bubblewrap box.
 
+If Claude Code offers more models than fit in a board label, the runner keeps
+the configured model first (if available) and advertises the other models
+that fit. Discovery failures include a masked diagnostic in the runner log.
+
 Usage limits for the Run dialog: the runner asks Codex's app server and
 Antigravity's `agy usage --json` (agy 1.5.22 or later) at startup, every five
 minutes and after runs. Claude Code has no such read outside a session: its
