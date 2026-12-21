@@ -11,7 +11,7 @@ export const RUN_ID = /^r_[0-9a-f]{10}$/
 /** A machine name from Settings: letters, digits, hyphens. */
 export const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/
 
-/** A harness name as AGENTS.md's table lists it (`claude`, `codex`, …). */
+/** A harness name from the board app's AGENTS.md table (`claude`, `codex`, …). */
 export const HARNESS_NAME = /^[a-z][a-z0-9-]{0,31}$/
 
 export const RUN_STATES = [

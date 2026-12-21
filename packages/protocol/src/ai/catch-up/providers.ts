@@ -1,8 +1,8 @@
 /**
  * The providers "Catch me up" can use (AB-62, D49), as plain data: no AI
  * SDK import, so Settings (AB-88) can list them and say which key each
- * needs without loading a provider package. `./config.ts` builds the
- * model from these on the server.
+ * needs without loading a provider package. The board app's `./config.ts`
+ * builds the model from these settings on the server.
  */
 export const CATCH_UP_PROVIDERS = [
   "google",

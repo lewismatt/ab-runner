@@ -1,8 +1,9 @@
 /**
- * The commands a handoff prompt gives for one task. They follow
- * the harness table in AGENTS.md, skills/agent-board/SKILL.md and its
+ * The commands a handoff prompt gives for one task. They follow the board
+ * app's harness table in AGENTS.md, skills/agent-board/SKILL.md and its
  * references/{claim,worktrees,heartbeat,manual}.md.
- * tests/handoff-protocol.test.ts fails when those change, so update both.
+ * The board app's tests/handoff-protocol.test.ts checks that these commands
+ * stay in sync with those files.
  *
  * Board values go into shell commands only after they match a strict pattern.
  * Titles, notes, and message text never do.
@@ -10,7 +11,7 @@
 import type { ReviewPolicy } from "../tasks/index.ts"
 import { TEAM_SLUG } from "../runs/profiles.ts"
 
-/** Harness names, as in the AGENTS.md table. */
+/** Harness names, as in the board app's AGENTS.md table. */
 export const HARNESSES = [
   "claude",
   "codex",

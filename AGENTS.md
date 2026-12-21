@@ -26,7 +26,9 @@ runner is, how to install and configure it, and how a run goes.
 | `runner/src/` | The daemon: `main.ts` starts it, `runner.ts` follows the board, `run.ts` runs one request |
 | `runner/src/board/` | The only runtime import of `@vercel/board`; `testing.ts` is the in-memory board for tests |
 | `runner/src/harness/` | One adapter per harness CLI, and the bubblewrap box (`box.ts`) |
-| `runner/src/endpoints/`, `runner/src/sandbox/` | Where a run executes (this machine, SSH, Docker, Vercel Sandbox), and the Sandbox's credentials |
+| `runner/src/endpoints/` | Where a run executes (this machine, SSH, Docker, Vercel Sandbox) |
+| `runner/src/sandbox/` | Vercel Sandbox host, process management, usage tracking and credentials |
+| `runner/src/web/` | Live-view server, authentication, artifacts and browsing files and diffs |
 | `runner/test/` | Vitest tests with fake harness CLIs (`fixtures/`) and helpers |
 | `runner/systemd/`, `runner/Dockerfile`, `runner/scripts/` | Service units, the image, the restart and package scripts |
 | `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share |
