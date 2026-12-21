@@ -46,7 +46,10 @@ import { evaluateRequest, VERCEL_PERSON, type Trust } from "./requests"
 import { type Control, Run, type RunDeps, type RunOutcome } from "./run"
 import { Slots } from "./slots"
 import { parseClaudeUsage, UsagePublisher } from "./usage"
-import type { CodexUsage } from "@ab-runner/protocol/runs/usage"
+import type {
+  AntigravityUsage,
+  CodexUsage,
+} from "@ab-runner/protocol/runs/usage"
 import { sweepLeftovers, type LeftoverResult } from "./teardown"
 import { maskText } from "./mask"
 import { LIVE_RUN_STATES, relabelFromSession, settleStaleRun } from "./stale"
@@ -97,6 +100,8 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   /** Runner version written to the machine heartbeat (`runner=<version>`, §14.9). */
   version?: string
   readCodexUsage?: () => Promise<CodexUsage>
+  /** `agy usage --json`, when Antigravity is enabled on this machine (ABR-07). */
+  readAntigravityUsage?: () => Promise<AntigravityUsage>
   usageIntervalMs?: number
   /** Interval between periodic machine heartbeats (§14.9: 5 minutes). */
   heartbeatMs?: number
@@ -688,17 +693,28 @@ export class Runner {
     this.heartbeatWork = Promise.resolve().then(() => this.flushHeartbeats())
   }
 
+  /** Asks each enabled harness's own CLI for its limits; Claude's come from runs (D67). */
   private updateUsage(): Promise<void> {
-    if (
-      !this.options.readCodexUsage ||
-      !this.registry ||
-      !this.enabledHarnesses(this.registry).includes("codex")
-    )
-      return Promise.resolve()
-    this.usageWork ??= this.options
-      .readCodexUsage()
-      .then((value) => this.usage.update("codex", value))
-      .catch(() => this.log("Codex usage read failed"))
+    if (this.usageWork) return this.usageWork
+    if (!this.registry) return Promise.resolve()
+    const enabled = this.enabledHarnesses(this.registry)
+    const { readCodexUsage, readAntigravityUsage } = this.options
+    const reads: Promise<void>[] = []
+    if (readCodexUsage && enabled.includes("codex"))
+      reads.push(
+        readCodexUsage()
+          .then((value) => this.usage.update("codex", value))
+          .catch(() => this.log("Codex usage read failed"))
+      )
+    if (readAntigravityUsage && enabled.includes("antigravity"))
+      reads.push(
+        readAntigravityUsage()
+          .then((value) => this.usage.update("antigravity", value))
+          .catch(() => this.log("Antigravity usage read failed"))
+      )
+    if (!reads.length) return Promise.resolve()
+    this.usageWork = Promise.all(reads)
+      .then(() => {})
       .finally(() => {
         this.usageWork = null
       })

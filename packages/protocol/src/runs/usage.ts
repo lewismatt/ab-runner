@@ -14,10 +14,22 @@ export type ClaudeUsage = {
   resetsAt: string | null
   utilization: number | null
 }
+/** One Antigravity model group's limits, as `agy usage --json` reports them (ABR-07). */
+export type AntigravityGroup = {
+  name: string
+  fiveHour: UsageWindow | null
+  weekly: UsageWindow | null
+}
+export type AntigravityUsage = {
+  asOf: string
+  groups: AntigravityGroup[]
+}
 export type UsageSnapshot = {
   asOf: string
   codex: CodexUsage | null
   claude: ClaudeUsage | null
+  /** Absent from snapshots older than ABR-07: read it as null. */
+  antigravity?: AntigravityUsage | null
   other: null
 }
 

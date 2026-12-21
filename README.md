@@ -30,6 +30,11 @@ Harnesses: Claude Code, Codex, Grok Build and Antigravity, each through its own
 unmodified CLI and its own sign-in. Every harness but Claude Code runs inside a
 bubblewrap box.
 
+Usage limits for the Run dialog: the runner asks Codex's app server and
+Antigravity's `agy usage --json` (agy 1.5.22 or later) at startup, every five
+minutes and after runs. Claude Code has no such read outside a session, so its
+limits come from the rate-limit events of its own runs.
+
 Endpoints, which an admin picks per run:
 
 - **This machine:** a worktree under `RUNNER_REPOS_DIR`, the agent's CLI as the
