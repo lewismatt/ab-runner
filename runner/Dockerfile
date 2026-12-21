@@ -1,4 +1,6 @@
-# Build from the repository root. No checkout or login state in the final stage.
+# Build from the repository root: docker build -f runner/Dockerfile .
+# No checkout or login state in the final stage; sign-ins live in the
+# /home/agent volume (see compose.yaml).
 FROM node:24-bookworm-slim AS package
 WORKDIR /src
 RUN npm install -g pnpm@11.25.0
@@ -14,14 +16,35 @@ COPY skills skills
 RUN pnpm --dir runner package
 
 FROM node:24-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git gh ca-certificates curl chromium \
+# Tool versions are pinned so an image tag is reproducible; bump them in a
+# normal PR. Antigravity's installer is the exception: it takes no version
+# and the CLI self-updates, so the image carries whatever it fetches at
+# build time. Every CLI here ships linux/amd64 and linux/arm64 builds.
+ARG PNPM_VERSION=11.25.0
+ARG VERCEL_VERSION=69.6.1
+ARG CLAUDE_CODE_VERSION=2.1.354
+ARG CODEX_VERSION=0.179.0
+ARG GROK_VERSION=1.0.116
+ARG AGENT_BROWSER_VERSION=0.45.1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git gh ca-certificates curl chromium bubblewrap \
  && rm -rf /var/lib/apt/lists/* && useradd -m -s /bin/bash agent \
- && npm install -g pnpm@11.25.0 vercel@69.4.0 @anthropic-ai/claude-code agent-browser
+ && npm install -g "pnpm@${PNPM_VERSION}" "vercel@${VERCEL_VERSION}" \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+      "@openai/codex@${CODEX_VERSION}" \
+      "@xai-official/grok@${GROK_VERSION}" \
+      "agent-browser@${AGENT_BROWSER_VERSION}" \
+ && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
 WORKDIR /opt/board
 COPY --from=package /src/runner/dist ./
 RUN chmod -R a+rX /opt/board \
+ && ln -s /opt/board/runner/src/main.mjs /usr/local/bin/ab-runner \
  && git config --system credential.https://github.com.helper '!gh auth git-credential'
-ENV PATH="/opt/board/bin:${PATH}" RUNNER_BOARD_CLI=vb
+ENV PATH="/opt/board/bin:/home/agent/.local/bin:${PATH}" RUNNER_BOARD_CLI=vb
+# Portable mode: bubblewrap boxes need unconfined seccomp/AppArmor on some
+# hosts, so by default the container is the isolation boundary and runs
+# share the agent user and home. compose.yaml documents the opt-in
+# override that restores per-run boxes where the host allows them.
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium RUNNER_PORTABLE=on RUNNER_OUTPUT=push RUNNER_GRACE_SECONDS=30 RUNNER_HEALTH_PORT=8080
 USER agent
 WORKDIR /home/agent

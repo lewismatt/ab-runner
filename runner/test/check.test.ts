@@ -349,3 +349,50 @@ describe("Sandbox time recording (ABR-03)", () => {
     expect(off.results.map((r) => r.name)).not.toContain("sandbox-time")
   })
 })
+
+describe("portable (container) fix text (ABR-10)", () => {
+  it("points at the image and compose run sign-ins, never sudo apt", async () => {
+    const report = await checkEnvironment(
+      {
+        HOME: "/home/agent",
+        RUNNER_PORTABLE: "on",
+        RUNNER_HARNESSES: "claude,codex,grok,antigravity",
+      },
+      {
+        ...okDeps,
+        // Tools present (as the image ships them), nothing signed in.
+        succeeds: async (cmd: string, args: string[]) =>
+          cmd !== "/usr/bin/bwrap" && args.includes("--version"),
+        exists: () => false,
+      }
+    )
+    const fixes = report.results.map((r) => r.fix ?? "").join("\n")
+    expect(fixes).not.toContain("sudo apt")
+    expect(fixes).not.toContain("as this user")
+    expect(fixes).toContain("docker compose pull")
+    expect(fixes).toContain(
+      "docker compose run --rm --entrypoint claude ab-runner"
+    )
+    expect(fixes).toContain(
+      "docker compose run --rm --entrypoint codex ab-runner login --device-auth"
+    )
+    expect(fixes).toContain(
+      "docker compose run --rm --entrypoint vercel ab-runner login"
+    )
+    expect(fixes).toContain("GIT_AUTHOR_NAME")
+    // Portable mode never requires bubblewrap: the container is the box.
+    const bwrap = report.results.find((r) => r.name === "bwrap")!
+    expect(bwrap).toMatchObject({ status: "optional", required: false })
+    expect(bwrap.fix).toContain("unconfined seccomp/AppArmor")
+  })
+
+  it("keeps the host fixes outside portable mode", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent" },
+      { ...okDeps, succeeds: async () => false, exists: () => false }
+    )
+    const fixes = report.results.map((r) => r.fix ?? "").join("\n")
+    expect(fixes).toContain("sudo apt install git")
+    expect(fixes).not.toContain("docker compose run")
+  })
+})

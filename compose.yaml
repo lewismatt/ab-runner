@@ -1,0 +1,47 @@
+# The default install: docker compose up -d (see README, "Install").
+# Copy .env.example to .env first and fill it in. Nothing is published to
+# the network: the runner only calls out, and its health endpoint stays
+# inside the container.
+services:
+  ab-runner:
+    # AB_RUNNER_IMAGE overrides the whole reference, e.g. a locally built
+    # image before a release publishes one: AB_RUNNER_IMAGE=ab-runner:dev
+    image: ${AB_RUNNER_IMAGE:-ghcr.io/lewismatt/ab-runner:${AB_RUNNER_VERSION:-latest}}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Clones, worktrees and run logs live in the named volume below.
+      RUNNER_REPOS_DIR: /home/agent/repos
+      RUNNER_LOG_DIR: /home/agent/.local/state/ab-runner/runs
+    volumes:
+      # Sign-ins (~/.claude, ~/.codex, gh, vercel), repos and logs survive
+      # recreate and upgrade. Deleting this volume deletes them.
+      - ab-runner-home:/home/agent
+    # SIGTERM drains: the runner starts no new run and exits once the runs
+    # going have ended. Give that time before Docker kills it; a stop can
+    # still be forced with `docker compose kill`.
+    stop_grace_period: 2h
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Per-run bubblewrap boxes are off by default (RUNNER_PORTABLE=on in
+    # the image): on some hosts bubblewrap cannot create a user namespace
+    # under Docker's default seccomp/AppArmor profiles, so the container
+    # is the isolation boundary and concurrent runs share one user, home
+    # and credentials. Where the host allows it, restore the boxes with
+    # this override (it weakens the container's own profile, so it is
+    # opt-in), plus RUNNER_PORTABLE=off in .env:
+    #
+    # security_opt:
+    #   - no-new-privileges:true
+    #   - seccomp=unconfined
+    #   - apparmor=unconfined
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ab-runner-home:

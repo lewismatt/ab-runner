@@ -31,3 +31,25 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+      # The Docker image is the default install, so it builds and smokes on
+      # every PR: the runner starts, and every tool it ships runs. Sign-ins
+      # are the operator's, so --check is only read for tool presence.
+      - name: Build the runner image
+        run: docker build -f runner/Dockerfile -t ab-runner:ci .
+      - name: Smoke the runner image
+        run: |
+          version=$(node -p 'require("./runner/package.json").version')
+          test "$(docker run --rm ab-runner:ci --version)" = "$version"
+          docker run --rm --entrypoint sh ab-runner:ci -c '
+            claude --version && codex --version && grok --version &&
+            agy --version && gh --version && vercel --version &&
+            agent-browser --version && bwrap --version && git --version'
+          # Usage reads need agy 1.5.22 or later (agy usage --json); the
+          # image installs it unpinned, so fail loudly if it is older.
+          agy_version=$(docker run --rm --entrypoint agy ab-runner:ci --version)
+          test "$(printf '1.5.22\n%s\n' "$agy_version" | sort -V | head -1)" = "1.5.22"
+          docker run --rm -e RUNNER_MACHINE=ci -e RUNNER_TEAM=your-team \
+            -e RUNNER_APP_PROJECT_ID=prj_ci ab-runner:ci --check > check.txt || true
+          cat check.txt
+          ! grep -F 'is missing or cannot run' check.txt
