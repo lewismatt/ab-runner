@@ -1,9 +1,10 @@
 /**
  * Session events (DESIGN §14.5): one format for every harness, one JSON
- * object per line in a run's log. Harness adapters (`runner/src/harness/`)
- * turn each CLI's own stream into these; the Session tab (AB-67) renders them
- * the same way live and from a saved transcript (AB-69). Plain shapes with no
- * board import, shared by the app and the runner.
+ * object per line in a run's log. The runner's harness adapters
+ * (`runner/src/harness/`) turn each CLI's own stream into these; the board
+ * app's Session tab (AB-67) renders them the same way live and from a saved
+ * transcript (AB-69). Plain shapes with no board import, shared by the app and
+ * the runner.
  */
 
 export const SESSION_EVENT_VERSION = 1
