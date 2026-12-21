@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh
 Or pin an exact version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.1.0/install.sh | sh -s -- v0.1.0
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.1.1/install.sh | sh -s -- v0.1.1
 ```
 
 Each install verifies the release's SHA256 checksum and selects the version under
