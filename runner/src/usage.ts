@@ -399,22 +399,37 @@ export function boardUsageSink(
   }
 }
 
+/** How far a figure must move to count (ABR-14): one percentage point. */
+const POINT = new Map([
+  ["usedPercent", 1],
+  ["utilization", 0.01],
+])
+
 /**
- * Whether two readings agree to the whole percentage point, whenever each was
- * taken: smaller moves aren't worth a write (ABR-14).
+ * Whether a reading says the same as the last one written, whenever each was
+ * taken: every percentage within a point of the written one, everything else
+ * (status, window, resets, groups) equal. Small moves aren't worth a write,
+ * and they're measured from the written value, so they add up (ABR-14).
  */
-export const sameReading = (a: object, b: object) => {
-  const figures = (u: object) =>
-    JSON.stringify(u, (key, value: unknown) =>
-      key === "asOf"
-        ? undefined
-        : key === "usedPercent" && typeof value === "number"
-          ? Math.round(value)
-          : key === "utilization" && typeof value === "number"
-            ? Math.round(value * 100)
-            : value
+export function sameReading(a: unknown, b: unknown, key = ""): boolean {
+  const point = POINT.get(key)
+  if (point !== undefined && typeof a === "number" && typeof b === "number")
+    return Math.abs(a - b) < point - 1e-9
+  if (Array.isArray(a) || Array.isArray(b))
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, i) => sameReading(value, b[i]))
     )
-  return figures(a) === figures(b)
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const x = a as Record<string, unknown>
+    const y = b as Record<string, unknown>
+    return [...new Set([...Object.keys(x), ...Object.keys(y)])].every(
+      (k) => k === "asOf" || sameReading(x[k], y[k], k)
+    )
+  }
+  return a === b
 }
 
 /** An unchanged reading is still written after this long, so its time stays fresh. */

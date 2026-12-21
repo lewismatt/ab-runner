@@ -15,7 +15,8 @@ import {
   UsagePublisher,
   type UsageStore,
 } from "../src/usage"
-import { createMemoryRunnerBoard } from "../src/board/testing"
+import { createMemoryRunnerBoard, type Board } from "../src/board/testing"
+import { BoardError } from "@vercel/board"
 import {
   readUsage,
   USAGE_PREFIX,
@@ -375,22 +376,52 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       asOf,
       groups: [{ name: "Gemini", fiveHour: window(fiveHour), weekly: null }],
     })
-    expect(sameReading(agy(41.2), { ...agy(41.4), asOf: "later" })).toBe(true)
-    expect(sameReading(agy(41.2), agy(42.1))).toBe(false)
+    // Under a point, even across a rounding boundary.
+    expect(sameReading(agy(41.4), { ...agy(41.6), asOf: "later" })).toBe(true)
+    expect(sameReading(agy(41.2), agy(42.1))).toBe(true)
+    // A whole point, either way.
+    expect(sameReading(agy(41), agy(42))).toBe(false)
+    expect(sameReading(agy(42), agy(41))).toBe(false)
     const claudeReading = parseClaudeUsage(claude, asOf)!
-    expect(
-      sameReading(
-        { ...claudeReading, utilization: 0.412 },
-        { ...claudeReading, utilization: 0.414 }
-      )
-    ).toBe(true)
-    expect(
-      sameReading(
-        { ...claudeReading, utilization: 0.41 },
-        { ...claudeReading, utilization: 0.43 }
-      )
-    ).toBe(false)
+    const util = (utilization: number) => ({ ...claudeReading, utilization })
+    expect(sameReading(util(0.414), util(0.416))).toBe(true)
+    expect(sameReading(util(0.41), util(0.42))).toBe(false)
+    expect(sameReading(util(0.42), util(0.41))).toBe(false)
+    expect(sameReading(util(0.41), util(null as unknown as number))).toBe(false)
+    // Anything else that differs counts.
     expect(sameReading(agy(41), { ...agy(41), groups: [] })).toBe(false)
+    expect(
+      sameReading(claudeReading, { ...claudeReading, status: "rejected" })
+    ).toBe(false)
+  })
+  it("measures moves from the last reading written, so small ones add up", async () => {
+    const files = new Map<string, string>()
+    const store: UsageStore = {
+      get: async (key) => files.get(key) ?? null,
+      put: async (key, body) => void files.set(key, body),
+    }
+    const put = vi.spyOn(store, "put")
+    const publisher = new UsagePublisher(
+      storeUsageSink(store, "linux1"),
+      () => new Date(asOf),
+      () => {}
+    )
+    const at = (minutes: number) =>
+      new Date(Date.parse(asOf) + minutes * 60_000).toISOString()
+    const reading = (usedPercent: number, minutes: number) => ({
+      asOf: at(minutes),
+      plan: "plus",
+      fiveHour: { usedPercent, resetsAt: null },
+      weekly: null,
+    })
+    await publisher.update("codex", reading(40, 0))
+    await publisher.update("codex", reading(40.6, 5))
+    await publisher.update("codex", reading(40.9, 10))
+    expect(put).toHaveBeenCalledTimes(1)
+    await publisher.update("codex", reading(41, 15))
+    expect(put).toHaveBeenCalledTimes(2)
+    const stored = usageSnapshot(JSON.parse(files.get(usageKey("linux1"))!))
+    expect(stored?.codex?.fiveHour?.usedPercent).toBe(41)
   })
   it("edits the newest of a thread's older usage replies, and posts anew when it can't", async () => {
     const memory = createMemoryRunnerBoard()
@@ -440,6 +471,46 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       replies = (await memory.board.thread(root.id)).replies
       expect(replies).toHaveLength(4)
       expect(readUsage(replies.at(-1)!.text)?.claude?.status).toBe("allowed")
+    } finally {
+      await memory.close()
+    }
+  })
+  it("tries the same reply again after a transient edit failure, and posts anew once it's deleted", async () => {
+    const memory = createMemoryRunnerBoard()
+    try {
+      const root = await memory.team.post("agent-board/projects", {
+        text: "machine",
+      })
+      const publisher = new UsagePublisher(
+        boardUsageSink(memory.board, () => root.id),
+        () => new Date(asOf),
+        () => {}
+      )
+      const value = parseClaudeUsage(claude, asOf)!
+      const next = (minutes: number, status: string) => ({
+        ...value,
+        asOf: new Date(Date.parse(asOf) + minutes * 60_000).toISOString(),
+        status,
+      })
+      await publisher.initialize()
+      const self = (memory.board as unknown as { self: Board }).self
+      vi.spyOn(self, "edit").mockRejectedValueOnce(
+        new BoardError("unavailable", "the board didn't answer", 503)
+      )
+      await publisher.update("claude", next(1, "rejected"))
+      await publisher.update("claude", next(2, "rejected"))
+      let replies = (await memory.board.thread(root.id)).replies
+      expect(replies).toHaveLength(1)
+      expect(readUsage(replies[0].text)?.claude?.asOf).toBe(next(2, "").asOf)
+      // Once deleted, the reply can't be edited: the next write posts one.
+      await memory.team.as(memory.board.profile).delete(replies[0].id)
+      await publisher.update("claude", next(3, "allowed"))
+      await publisher.update("claude", next(4, "rejected"))
+      replies = (await memory.board.thread(root.id)).replies.filter(
+        (r) => !r.deleted
+      )
+      expect(replies).toHaveLength(1)
+      expect(readUsage(replies[0].text)?.claude?.status).toBe("rejected")
     } finally {
       await memory.close()
     }
