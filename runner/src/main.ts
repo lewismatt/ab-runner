@@ -14,7 +14,7 @@ import { sshExecutor, sshVia } from "./endpoints/ssh"
 import { addSandboxTime, monthStore } from "./sandbox/usage"
 import { readRegistry } from "./registry"
 import { billing, findEndpoint } from "@ab-runner/protocol/runs/endpoints"
-import { readCodexUsage } from "./usage"
+import { readAntigravityUsage, readClaudeUsage, readCodexUsage } from "./usage"
 import { antigravityModels, claudeModels, codexModels } from "./harness/models"
 import { antigravityAdapter } from "./harness/antigravity"
 import { claudeAdapter } from "./harness/claude"
@@ -184,6 +184,12 @@ const runner = new Runner({
   },
   board,
   readCodexUsage: () => readCodexUsage(config.codexCommand, probeEnv),
+  // A paid Claude endpoint has no plan limits, and the probe would bill it.
+  readClaudeUsage: config.endpoint.claudeCents
+    ? undefined
+    : () => readClaudeUsage(config.claudeCommand, claude.env(probeEnv)),
+  readAntigravityUsage: () =>
+    readAntigravityUsage(config.antigravityCommand, antigravity.env(probeEnv)),
   machine: config.machine,
   adapters: [claude, codex, grokAdapter(), antigravity],
   sandbox: config.sandbox

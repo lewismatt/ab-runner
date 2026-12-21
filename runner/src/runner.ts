@@ -46,7 +46,11 @@ import { evaluateRequest, VERCEL_PERSON, type Trust } from "./requests"
 import { type Control, Run, type RunDeps, type RunOutcome } from "./run"
 import { Slots } from "./slots"
 import { parseClaudeUsage, UsagePublisher } from "./usage"
-import type { CodexUsage } from "@ab-runner/protocol/runs/usage"
+import type {
+  AntigravityUsage,
+  ClaudeUsage,
+  CodexUsage,
+} from "@ab-runner/protocol/runs/usage"
 import { sweepLeftovers, type LeftoverResult } from "./teardown"
 import { maskText } from "./mask"
 import { LIVE_RUN_STATES, relabelFromSession, settleStaleRun } from "./stale"
@@ -97,6 +101,16 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   /** Runner version written to the machine heartbeat (`runner=<version>`, §14.9). */
   version?: string
   readCodexUsage?: () => Promise<CodexUsage>
+  /** `agy usage --json`, when Antigravity is enabled on this machine (ABR-07). */
+  readAntigravityUsage?: () => Promise<AntigravityUsage>
+  /**
+   * A one-turn Haiku call whose rate-limit event reports Claude's plan limits,
+   * when Claude is enabled on a subscription; at most once per
+   * `claudeUsageIntervalMs` (default an hour), and not while a run has
+   * reported within it (ABR-07).
+   */
+  readClaudeUsage?: () => Promise<ClaudeUsage>
+  claudeUsageIntervalMs?: number
   usageIntervalMs?: number
   /** Interval between periodic machine heartbeats (§14.9: 5 minutes). */
   heartbeatMs?: number
@@ -666,7 +680,7 @@ export class Runner {
           this.beat()
           void this.recheckHeld()
           void this.tidyWorktrees()
-          void this.updateUsage()
+          this.updateUsage()
         }
       })
     }
@@ -688,21 +702,58 @@ export class Runner {
     this.heartbeatWork = Promise.resolve().then(() => this.flushHeartbeats())
   }
 
-  private updateUsage(): Promise<void> {
+  private claudeProbeWork: Promise<void> | null = null
+  private lastClaudeProbe = 0
+  /** Claude's limits, when neither a run nor a probe reported them within the interval. */
+  private async probeClaude(read: () => Promise<ClaudeUsage>): Promise<void> {
+    const every = this.options.claudeUsageIntervalMs ?? 60 * 60_000
+    const now = this.now().getTime()
+    if (now - this.lastClaudeProbe < every) return
+    const seen = await this.usage.observedAt("claude")
+    if (seen === undefined || (seen && now - Date.parse(seen) < every)) return
+    this.lastClaudeProbe = now
+    try {
+      await this.usage.update("claude", await read())
+    } catch {
+      this.log("Claude usage read failed")
+    }
+  }
+
+  /** Asks each enabled harness's own CLI for its limits (D67, ABR-07). */
+  private updateUsage(): void {
+    if (!this.registry) return
+    const enabled = this.enabledHarnesses(this.registry)
+    const { readCodexUsage, readAntigravityUsage, readClaudeUsage } =
+      this.options
     if (
-      !this.options.readCodexUsage ||
-      !this.registry ||
-      !this.enabledHarnesses(this.registry).includes("codex")
-    )
-      return Promise.resolve()
-    this.usageWork ??= this.options
-      .readCodexUsage()
-      .then((value) => this.usage.update("codex", value))
-      .catch(() => this.log("Codex usage read failed"))
+      readClaudeUsage &&
+      enabled.includes("claude") &&
+      !this.claudeProbeWork
+    ) {
+      this.claudeProbeWork = this.probeClaude(readClaudeUsage).finally(() => {
+        this.claudeProbeWork = null
+      })
+    }
+    if (this.usageWork) return
+    const reads: Promise<void>[] = []
+    if (readCodexUsage && enabled.includes("codex"))
+      reads.push(
+        readCodexUsage()
+          .then((value) => this.usage.update("codex", value))
+          .catch(() => this.log("Codex usage read failed"))
+      )
+    if (readAntigravityUsage && enabled.includes("antigravity"))
+      reads.push(
+        readAntigravityUsage()
+          .then((value) => this.usage.update("antigravity", value))
+          .catch(() => this.log("Antigravity usage read failed"))
+      )
+    if (!reads.length) return
+    this.usageWork = Promise.all(reads)
+      .then(() => {})
       .finally(() => {
         this.usageWork = null
       })
-    return this.usageWork
   }
 
   private catalog: Catalog = {}
@@ -1340,9 +1391,9 @@ export class Runner {
     this.areaTimer.unref?.()
     this.beat()
     await this.heartbeatWork
-    void this.updateUsage()
+    this.updateUsage()
     this.usageTimer = setInterval(
-      () => void this.updateUsage(),
+      () => this.updateUsage(),
       this.options.usageIntervalMs ?? DEFAULT_HEARTBEAT_MS
     )
     this.usageTimer.unref?.()
@@ -1448,7 +1499,7 @@ export class Runner {
     this.clearLaunchRetries()
     await this.rechecking
     await this.sweeping
-    await this.usageWork
+    await Promise.all([this.usageWork, this.claudeProbeWork])
     await this.usage.idle()
     await this.options.transcripts?.stop()
     await this.heartbeatWork
