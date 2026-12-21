@@ -246,13 +246,22 @@ When the runner sees a message on a thread, it returns one of three verdicts:
 2. **Author verification (refuse if failed):**
    - **App principal (default):** `principal` equals `RUNNER_APP_PROJECT_ID`'s
      production principal (`vercel:project:<id>:production`, or
-     `RUNNER_APP_PRINCIPAL` on a local board) and `profile` matches a handle in
-     `kind=config`'s `admins`.
+     `RUNNER_APP_PRINCIPAL` on a local board) and the authenticated message
+     author's `profile` (from `authorOf(message)`, **not** the request's
+     `profile` label in `message.labels`) matches `profileName(admin)`
+     case-insensitively for a handle in `kind=config`'s `admins`.
+     `profileName(handle)` in `@ab-runner/protocol/board/profile-name` leaves
+     handles that already match `/^[A-Za-z][A-Za-z0-9-]{0,31}$/` unchanged;
+     other handles are deterministically normalized to a lowercase ASCII stem
+     (prefixed with `u-` if it does not start with a letter) plus a 12-hex
+     SHA-256 digest of the original handle, truncated to fit within 32
+     characters.
    - **Own-user (opt-in, off by default):** when `RUNNER_ACCEPT_OWN_USER=on`, a
      verified person principal (`vercel:user:...`, `author.kind === "person"`,
-     `author.verified === true`) with **no profile** whose handle is in `admins`.
-     Leave this `off` if the runner's OS user is signed in to Vercel as an
-     admin — otherwise a process inside a run could write a request as that admin.
+     `author.verified === true`) with **no profile** whose `author.handle`
+     matches an entry in `admins` case-insensitively. Leave this `off` if the
+     runner's OS user is signed in to Vercel as an admin — otherwise a process
+     inside a run could write a request as that admin.
    - **Orchestrator:** `profile === "orchestrator"` authored by a verified
      admin/app, only when the current permission policy allows direct dispatch
      (`direct`, or `direct-home` for the `home` endpoint), never with
@@ -314,8 +323,32 @@ them.
 
 When enabled (via systemd socket activation on `/run/ab-runner/runner.sock` or
 `RUNNER_LISTEN=127.0.0.1:<port>`), the runner serves HTTP behind
-`tailscale serve`. Every request must pass proxy/tailnet checks and match
-`RUNNER_BOARD_ORIGIN` (otherwise `403`).
+`tailscale serve`. Every request must first pass the proxy and tailnet gates
+(`authorizeTailnet`: arrived from `tailscaled` / UID 0, and never over public
+Tailscale Funnel — `Tailscale-Funnel-Request` is rejected with `403`). Beyond
+those two gates, origin and auth rules differ by request type:
+
+- **Direct read-only tailnet requests (no `Origin` header):** `GET` and `HEAD`
+  requests without an `Origin` header (such as direct browser navigation, HTML
+  fallback pages, or tailnet probes) are allowed unless the request is an
+  `OPTIONS` preflight or a cross-site/same-site subresource request
+  (`Sec-Fetch-Site` is `cross-site` or `same-site` while `Sec-Fetch-Mode` is
+  not `navigate`). Responses carry `Cross-Origin-Resource-Policy: same-origin`
+  and `Vary: Origin`, with no `Access-Control-Allow-Origin`.
+- **Configured cross-origin access (`Origin` header present):** allowed only
+  when `Origin` exactly equals `RUNNER_BOARD_ORIGIN` (any other value,
+  `null`, or duplicate `Origin` headers get `403`). Responses echo
+  `Access-Control-Allow-Origin: <RUNNER_BOARD_ORIGIN>` and `Vary: Origin`, and
+  handle CORS / Private Network Access preflights
+  (`Access-Control-Allow-Private-Network: true`).
+- **Token-gated artifact files (`/runs/:id/artifacts/<token>/<path>`):** check
+  only the proxy/tailnet gates plus the run's capability token (bypassing the
+  `Origin` / `Sec-Fetch-Site` check) so `<img>` elements and sandboxed frames
+  can load artifacts without sending the board's `Origin`.
+- **Strict control endpoint (`POST /runs/:id/control`):** runs the full origin
+  check and additionally requires `auth.user === RUNNER_CONTROL_LOGIN` and an
+  exact `Origin === RUNNER_BOARD_ORIGIN` header; requests omitting `Origin` are
+  rejected with `403`.
 
 | Route | Method | What it returns |
 | --- | --- | --- |
@@ -422,8 +455,11 @@ function boardJson(args: string[]) {
 }
 
 // 1. Discover an online machine and pick a supported model/effort.
-const registry = boardJson(["read", "agent-board/projects"])
-const { machines } = readMachines(registry.messages ?? registry.roots ?? [])
+const registry = boardJson(["read", "agent-board/projects"]) as {
+  threads?: { message: { id: string; labels?: Record<string, string>; deleted?: boolean } }[]
+}
+const roots = (registry.threads ?? []).map((t) => t.message)
+const { machines } = readMachines(roots)
 const target = machines.find(
   (m) => m.name === MACHINE && machineStatus(m.heartbeat) === "online"
 )
@@ -431,8 +467,10 @@ if (!target) throw new Error(`${MACHINE} is not online`)
 
 const models = target.catalog?.[HARNESS]
 const choice = { model: "claude-sonnet-5-5", effort: "high" }
+const chosenModel = choice.model
+const chosenEffort = choice.effort
 if (models && !supported(models, choice)) {
-  throw new Error(`${choice.model} (${choice.effort}) is not advertised on ${MACHINE}`)
+  throw new Error(`${chosenModel} (${chosenEffort}) is not advertised on ${MACHINE}`)
 }
 
 // 2. Mint a run id, set the root `run` label, and post the `kind=run` reply.
@@ -471,18 +509,38 @@ if (target.address) {
   console.log("Live SSE:", runnerUrls(target.address, run).events)
 }
 
-// 3. Later, read the task thread and inspect the finished run record.
-const thread = boardJson(["read", TASK_ID])
-const runs = runHistory(thread.replies ?? [], thread.labels ?? {}, TASK_ID)
-const result = runs.find((r) => r.run === run)
-console.log({
-  state: result?.state,
-  exit: result?.exit,
-  durationSeconds: result?.durationSeconds,
-  transcript: result?.transcript,
-})
+// 3. Read the result later with the original run ID (or poll until terminal).
+type ReplyRow = {
+  createdAt: string
+  deleted?: boolean
+  labels: Record<string, string>
+}
+type ThreadReadJson = {
+  thread?: { message?: { labels?: Record<string, string> } }
+  replies?: ReplyRow[]
+}
+const TERMINAL_STATES = new Set(["finished", "failed", "stopped", "cancelled"])
 
-// 4. If you have access to the transcript store, fetch and parse the JSONL:
+export function readRunResult(taskId: string, runId: string) {
+  const data = boardJson(["read", taskId]) as ThreadReadJson
+  const rootLabels = data.thread?.message?.labels ?? {}
+  const runs = runHistory(data.replies ?? [], rootLabels, taskId)
+  const record = runs.find((r) => r.run === runId)
+  const refused = (data.replies ?? []).some(
+    (r) =>
+      !r.deleted &&
+      r.labels.kind === "run-status" &&
+      r.labels.run === runId &&
+      r.labels.status === "refused"
+  )
+  return { record, refused, terminal: refused || (record ? TERMINAL_STATES.has(record.state) : false) }
+}
+
+// Do not call readRunResult immediately after dispatch expecting the finished run;
+// run it later in a separate command taking the original run ID, or poll:
+console.log("Dispatched run:", run, "— inspect later with readRunResult(TASK_ID, run)")
+
+// 4. Once terminal and uploaded, fetch and parse the transcript JSONL from your store:
 // const gzBytes = await fetchFromYourStore(transcriptPath(TASK_ID, run))
 // const { events, skipped } = parseTranscript(gunzipSync(gzBytes).toString("utf8"), run)
 // console.log(`Parsed ${events.length} events (${skipped} skipped)`)

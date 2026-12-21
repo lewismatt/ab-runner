@@ -78,11 +78,18 @@ Optional settings:
 
 ### Host install (tarball + systemd)
 
+The release tarball installed by `install.sh` contains the bundled runner,
+bundled board CLI, skills, `LICENSE`, and `README.md` — it does **not** include
+`runner/env.example` or `runner/systemd/ab-runner.{service,socket}`. Fetch those
+fixtures from the repository before configuring systemd:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh | sh
 mkdir -p ~/.config/ab-runner
-cp runner/env.example ~/.config/ab-runner/env
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/runner/env.example -o ~/.config/ab-runner/env
 chmod 600 ~/.config/ab-runner/env
+sudo curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/runner/systemd/ab-runner.service -o /etc/systemd/system/ab-runner.service
+sudo curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/runner/systemd/ab-runner.socket -o /etc/systemd/system/ab-runner.socket
 ```
 
 Edit `~/.config/ab-runner/env` with the same `RUNNER_*` variables plus:
@@ -95,9 +102,25 @@ Edit `~/.config/ab-runner/env` with the same `RUNNER_*` variables plus:
 - `RUNNER_CONTROL_LOGIN` — optional Tailscale login allowed to send replies,
   Stop, and Cancel via the live view.
 
-Install `runner/systemd/ab-runner.service` and `runner/systemd/ab-runner.socket`
-and add a drop-in (`sudo systemctl edit ab-runner.service`) pointing `ExecStart`
-at the service user's `~/.local/bin/ab-runner`.
+Add a systemd drop-in (`sudo systemctl edit ab-runner.service`) that sets
+`WorkingDirectory` and resets `ExecStart=` before pointing it at the installed
+`ab-runner` binary (replace `<user>` and `<version>` with the service user and
+installed release version):
+
+```ini
+[Service]
+WorkingDirectory=/home/<user>/.local/lib/ab-runner/<version>/runner
+ExecStart=
+ExecStart=/home/<user>/.local/bin/ab-runner
+```
+
+If your service user is not named `agent`, also override `User=`, `Group=`,
+`EnvironmentFile=`, `Environment=PATH=...`, and `BindPaths=` in the same
+drop-in. Reload systemd after saving:
+
+```sh
+sudo systemctl daemon-reload
+```
 
 ### Adding remote endpoints or Vercel Sandbox
 
@@ -154,10 +177,10 @@ required checks pass and `1` otherwise.
 ```sh
 # Docker:
 docker compose run --rm ab-runner --check
-# Host install:
-ab-runner --check
+# Host install (load the configured env file first):
+set -a && . ~/.config/ab-runner/env && set +a && ab-runner --check
 # Check a specific harness list:
-ab-runner --check --harnesses claude,codex
+set -a && . ~/.config/ab-runner/env && set +a && ab-runner --check --harnesses claude,codex
 ```
 
 Resolve every `missing` required line using its printed `fix:` hint before
