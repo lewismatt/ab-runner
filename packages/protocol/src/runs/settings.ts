@@ -1,8 +1,8 @@
 /**
  * Control-plane settings (DESIGN §14.9, D44): one typed module the app's
  * Settings page and the runner share. Plain shapes and checks with no board
- * import: the app reads and writes through `lib/board/settings.ts`, the
- * runner through `runner/src/board/`.
+ * import: the board app reads and writes through its `lib/board/settings.ts`,
+ * the runner (lewismatt/ab-runner) through its `runner/src/board/`.
  *
  * Each machine is a `kind=machine` thread in the `agent-board/projects`
  * registry channel. Settings writes `machine`, `address`, `slots` and

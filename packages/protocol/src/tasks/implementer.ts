@@ -1,9 +1,9 @@
 /**
  * Who handed a task off last, as the review rule compares them (D19: the
  * reviewer is never the last implementer). One rule for the Run dialog
- * (`lib/runs/request.ts`), the review actions (`lib/review/actions.ts`) and
- * `pnpm review` (`lib/handoff/review-cli.ts`), so they never disagree
- * (AB-143). Client-safe.
+ * (the board app's `lib/runs/request.ts`), its review actions
+ * (`lib/review/actions.ts`) and `pnpm review` (`lib/handoff/review-cli.ts`),
+ * so they never disagree (AB-143). Client-safe.
  */
 
 /**

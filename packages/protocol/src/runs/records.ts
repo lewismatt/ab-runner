@@ -1,7 +1,8 @@
 /**
  * Board records for runs (DESIGN §14.4): the task root's `run` label, and the
  * labels of the run request, run status and session replies. Plain shapes with
- * no board import, shared by the app (AB-67) and the runner (`runner/`, AB-64).
+ * no board import, shared by the board app (AB-67) and the runner
+ * (lewismatt/ab-runner, AB-64).
  */
 
 /** `r_` and 10 lowercase hex characters, minted by the app (`r_3fa9c1d2e4`). */

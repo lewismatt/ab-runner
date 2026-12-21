@@ -20,7 +20,8 @@ export type MonthUsage = {
 export const sandboxKey = (now: Date) =>
   `sandbox/${now.toISOString().slice(0, 7)}.json`
 
-/** The month's paid reservations, as `runner/src/spend.ts` keeps them. */
+/** The month's paid reservations, as the runner's `runner/src/spend.ts` keeps
+ * them. */
 export const spendKey = (now: Date) =>
   `spend/${now.toISOString().slice(0, 7)}.json`
 
