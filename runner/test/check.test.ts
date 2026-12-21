@@ -370,8 +370,9 @@ describe("portable (container) fix text (ABR-10)", () => {
     expect(fixes).not.toContain("sudo apt")
     expect(fixes).not.toContain("as this user")
     expect(fixes).toContain("docker compose pull")
+    // No trailing space inside the backticks when the login has no args.
     expect(fixes).toContain(
-      "docker compose run --rm --entrypoint claude ab-runner"
+      "`docker compose run --rm --entrypoint claude ab-runner`."
     )
     expect(fixes).toContain(
       "docker compose run --rm --entrypoint codex ab-runner login --device-auth"

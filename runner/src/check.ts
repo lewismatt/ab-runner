@@ -87,7 +87,8 @@ function execFix(command: string): string {
   // start, so there may be no running container to exec into. The volume
   // is shared, so the sign-in lands where the runner will read it.
   const [bin, ...args] = command.split(" ")
-  return `Sign in inside the container: \`docker compose run --rm --entrypoint ${bin} ab-runner ${args.join(" ")}\`.`
+  const tail = args.length ? ` ${args.join(" ")}` : ""
+  return `Sign in inside the container: \`docker compose run --rm --entrypoint ${bin} ab-runner${tail}\`.`
 }
 
 function checkCheckout(base: Env, home: string, checkout: string): CheckResult {

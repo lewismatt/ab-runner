@@ -60,12 +60,12 @@ if (config.web?.listen.kind !== "systemd")
   console.log("systemd socket not supplied, skipping activation")
 if (userInfo().username !== "agent")
   console.log("agent account not selected, using current service user")
-if (!existsSync("/usr/bin/bwrap"))
+if (process.env.RUNNER_PORTABLE === "on")
   console.log(
-    process.env.RUNNER_PORTABLE === "on"
-      ? "bwrap unavailable, portable mode skips host isolation"
-      : "bwrap unavailable, boxed harnesses will not start"
+    "portable mode: per-run bubblewrap boxes off, the container is the isolation boundary"
   )
+else if (!existsSync("/usr/bin/bwrap"))
+  console.log("bwrap unavailable, boxed harnesses will not start")
 delete process.env.LISTEN_PID
 delete process.env.LISTEN_FDS
 delete process.env.LISTEN_FDNAMES

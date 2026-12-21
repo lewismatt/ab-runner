@@ -13,6 +13,10 @@ services:
       # Clones, worktrees and run logs live in the named volume below.
       RUNNER_REPOS_DIR: /home/agent/repos
       RUNNER_LOG_DIR: /home/agent/.local/state/ab-runner/runs
+      # Match stop_grace_period below: the SIGTERM drain settles 15s
+      # before this deadline, so it finishes before Docker's SIGKILL.
+      # (The image's own default is 30s, for Daemons-style stops.)
+      RUNNER_GRACE_SECONDS: "7200"
     volumes:
       # Sign-ins (~/.claude, ~/.codex, gh, vercel), repos and logs survive
       # recreate and upgrade. Deleting this volume deletes them.

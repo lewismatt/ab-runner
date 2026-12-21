@@ -9,11 +9,21 @@ import type { RunPaths } from "./types"
 /**
  * Bubblewrap, by absolute path: Ubuntu lets only `/usr/bin/bwrap` make the
  * user namespace (its AppArmor profile), and a run can't swap a file there.
+ * Portable mode (`RUNNER_PORTABLE=on`, the container default) always means
+ * unboxed — the container is the isolation boundary — even when bubblewrap
+ * is installed, because Docker's default seccomp/AppArmor profiles refuse
+ * its user namespace. Restoring the boxes is the documented opt-in:
+ * unconfined seccomp/AppArmor plus `RUNNER_PORTABLE=off`.
  */
-export const BWRAP =
-  process.env.RUNNER_PORTABLE === "on" && !existsSync("/usr/bin/bwrap")
-    ? ""
-    : "/usr/bin/bwrap"
+export function bwrapPath(
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync
+): string {
+  void exists
+  return env.RUNNER_PORTABLE === "on" ? "" : "/usr/bin/bwrap"
+}
+
+export const BWRAP = bwrapPath()
 
 /** A JSON value as a string, or undefined when it isn't one. */
 export const str = (v: unknown): string | undefined =>
