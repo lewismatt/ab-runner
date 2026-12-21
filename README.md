@@ -126,7 +126,7 @@ from the board.
 | `RUNNER_REPOS_DIR`                           | `~/repos`                                | Clones, and their `.wt/` worktrees                                                                           |
 | `RUNNER_LOG_DIR`                             | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers                                                                    |
 | `RUNNER_IDLE_MINUTES`                        | `45`                                     | Minutes without output before a run is stopped                                                               |
-| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts                                                         |
+| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts; without it, Sandbox time isn't recorded for Settings   |
 | `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
 | `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
 | `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |

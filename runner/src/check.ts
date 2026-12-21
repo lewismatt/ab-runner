@@ -77,13 +77,43 @@ function checkCheckout(base: Env, home: string, checkout: string): CheckResult {
       status: "missing",
       required: true,
       message: `The runner runs from ${checkout}, inside RUNNER_REPOS_DIR (${reposDir}), where runs' clones live.`,
-      fix: 'Clone agent-board to ~/ab-runner as the agent user, install there, and point the unit\'s WorkingDirectory at its runner/ folder (runner/README.md, "Move the runner to its own checkout").',
+      fix: 'Install the release as the service user (README, "Install") and point the unit at ~/.local/bin/ab-runner, or clone this repo outside RUNNER_REPOS_DIR (e.g. ~/ab-runner), install there, and point the unit\'s WorkingDirectory at its runner/ folder.',
     }
   return {
     name: "checkout",
     status: "ok",
     required: true,
     message: `The runner runs from ${checkout}, outside RUNNER_REPOS_DIR.`,
+  }
+}
+
+/**
+ * Sandbox compute time is recorded in the Blob store for Settings (AB-152):
+ * with Sandboxes on but no `RUNNER_BLOB_TOKEN`, `recordTime` is unset and the
+ * time goes unrecorded. A warning, not an error — that setup still runs.
+ */
+export function sandboxTimeWarning(base: Env): string | null {
+  if (base.RUNNER_SANDBOX?.trim() !== "on") return null
+  if (base.RUNNER_BLOB_TOKEN?.trim()) return null
+  return "RUNNER_SANDBOX=on but no RUNNER_BLOB_TOKEN: Sandbox time won't be recorded for Settings."
+}
+
+function checkSandboxTime(base: Env): CheckResult | null {
+  if (base.RUNNER_SANDBOX?.trim() !== "on") return null
+  const warning = sandboxTimeWarning(base)
+  if (!warning)
+    return {
+      name: "sandbox-time",
+      status: "ok",
+      required: false,
+      message: "Sandbox time is recorded for Settings (RUNNER_BLOB_TOKEN).",
+    }
+  return {
+    name: "sandbox-time",
+    status: "optional",
+    required: false,
+    message: warning,
+    fix: 'Set RUNNER_BLOB_TOKEN to a private Vercel Blob store\'s read-write token (README, "Configure").',
   }
 }
 
@@ -611,7 +641,7 @@ export async function checkEnvironment(
   const needsBwrap =
     base.RUNNER_PORTABLE !== "on" && enabled.some((h) => BOXED_HARNESSES.has(h))
 
-  const results: (CheckResult | CheckResult[])[] = await Promise.all([
+  const results: (CheckResult | CheckResult[] | null)[] = await Promise.all([
     checkNode(succeeds, env),
     checkPnpm(succeeds, env),
     checkGit(succeeds, env),
@@ -630,9 +660,10 @@ export async function checkEnvironment(
     Promise.resolve(
       checkCheckout(base, home, deps.checkout ?? RUNNER_CHECKOUT)
     ),
+    Promise.resolve(checkSandboxTime(base)),
   ])
 
-  const flat = results.flat()
+  const flat = results.flat().filter((r): r is CheckResult => r !== null)
   const ok = flat.every((r) => !r.required || r.status === "ok")
   return { ok, results: flat }
 }
