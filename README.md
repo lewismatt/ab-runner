@@ -84,7 +84,10 @@ runner cannot start before the board sign-in exists, so sign-ins use
 `compose.yaml` pulls `ghcr.io/lewismatt/ab-runner:latest` (pin a release
 with `AB_RUNNER_VERSION` in `.env`), restarts it unless stopped, publishes
 no ports — the runner only calls out — and keeps sign-ins, clones and run
-logs in one named volume, so they survive recreate and upgrade.
+logs in one named volume, so they survive recreate and upgrade. The image also
+carries `python3`, `jq`, `ripgrep`, `unzip` and `tini` (as PID 1, reaping
+orphaned processes), and points the npm, pnpm and corepack caches at the home
+volume so tools never write under the root-owned `/opt/board`.
 
 Sign in once, inside the container, for the board and each harness you
 enable in `RUNNER_HARNESSES`:
@@ -209,6 +212,7 @@ from the board.
 
 | Variable                                     | Default                                  | What                                                                                                         |
 | -------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `AB_RUNNER_UID`, `AB_RUNNER_GID`             | `1001`, `1001`                           | Docker install only, read by `compose.yaml`: the host uid/gid the container runs as. Other than 1001, chown the home volume to it once before the first start |
 | `RUNNER_MACHINE`                             | (required)                               | This machine's name, as the board's settings list it                                                         |
 | `RUNNER_TEAM`                                | (required unless `BOARD_URL` is set)     | The Vercel team whose board it follows                                                                       |
 | `RUNNER_APP_PROJECT_ID`                      | (required unless `RUNNER_APP_PRINCIPAL`) | The board app's Vercel project id: requests its production deployment writes for an admin are trusted        |

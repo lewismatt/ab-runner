@@ -473,12 +473,12 @@ export class Run {
     }
     if ((!this.input.chat || profile) && (adapter.models || request.choice)) {
       const models = await adapter.models?.().catch(() => undefined)
-      const choice = request.choice
       if (!supported(models, request.choice))
         return this.refuse(
-          models
-            ? `Not started: ${adapter.name} does not offer ${choice?.model} at ${choice?.effort} effort. Reopen the run dialog.`
-            : `Not started: ${adapter.name} model discovery failed, so ${choice?.model} at ${choice?.effort} effort could not be verified. Retry once discovery recovers.`
+          choiceRefusal(adapter.name, request.choice, {
+            discovered: Boolean(adapter.models),
+            models: Boolean(models),
+          })
         )
     }
     // 2. The prompt, from the task as it is before the claim.
@@ -494,7 +494,10 @@ export class Run {
         (this.input.automatic && !this.input.reviews?.enabled))
     )
       return this.refuse(
-        `Not started: ${request.harness} cannot review this task now (stage, review policy, last implementer, or the configured reviewers list). Check the task and Settings, then reopen the run dialog.`
+        reviewRefusal(
+          request.harness,
+          Boolean(this.input.automatic && !this.input.reviews?.enabled)
+        )
       )
     if (task) {
       const handoff = buildHandoffJson(task, {
@@ -1299,4 +1302,27 @@ function startedWhere(workspace: Workspace | null): string {
     default:
       return ""
   }
+}
+
+/** Why a requested model and effort could not be used, in words for the run's reply. */
+export function choiceRefusal(
+  harness: string,
+  choice: { model: string; effort: string } | undefined,
+  state: { discovered: boolean; models: boolean }
+): string {
+  const what = choice
+    ? `${choice.model} at ${choice.effort} effort`
+    : "the requested model"
+  if (state.models)
+    return `Not started: ${harness} does not offer ${what}. Reopen the run dialog.`
+  if (!state.discovered)
+    return `Not started: ${harness} cannot list its models, so ${what} could not be verified.`
+  return `Not started: ${harness} model discovery failed, so ${what} could not be verified. Retry once discovery recovers.`
+}
+
+/** Why a review request was refused. */
+export function reviewRefusal(harness: string, automatic: boolean): string {
+  return automatic
+    ? `Not started: automatic reviews are off in Settings, or ${harness} cannot review this task now (stage, review policy, last implementer, or the configured reviewers list).`
+    : `Not started: ${harness} cannot review this task now (stage, review policy, last implementer, or the configured reviewers list). Check the task and Settings, then reopen the run dialog.`
 }

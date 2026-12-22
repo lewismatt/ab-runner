@@ -64,7 +64,14 @@ if (checkoutInsideRepos(RUNNER_CHECKOUT, config.reposDir))
   )
 if (config.web?.listen.kind !== "systemd")
   console.log("systemd socket not supplied, skipping activation")
-if (userInfo().username !== "agent")
+const serviceUser = (() => {
+  try {
+    return userInfo().username
+  } catch {
+    return undefined // a uid absent from /etc/passwd, as in a container run with --user
+  }
+})()
+if (serviceUser !== "agent")
   console.log("agent account not selected, using current service user")
 if (process.env.RUNNER_PORTABLE === "on")
   console.log(

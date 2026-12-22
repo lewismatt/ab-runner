@@ -141,7 +141,6 @@ export function runFacts(context: PromptContext, review = false): string {
     `- **Ports:** ${ports}`,
     `- **ME:** \`${h}\`. Pass \`--as ${h}\` on every board write.`,
     `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(h)}\` (works from any folder) instead of retrying.`,
-    `- The task's ACs authorize the operations they name, even outside the worktree; ask only for unnamed access.`,
     `- Nobody watches this terminal. A run silent for ${context.idleMinutes} min is stopped; stopping without finishing releases the task.`,
   ].join("\n")
 }

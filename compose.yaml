@@ -13,8 +13,8 @@ services:
     # container processes (e.g. a dedicated `agent` user, `id -u agent`).
     # Unset, the image default (uid 1001) applies — which on some hosts is
     # an unrelated person, so host `ps` and any bind-mounted files would
-    # show as theirs. Changing this on an existing volume needs a one-time
-    # chown of the volume to the new uid/gid before starting.
+    # show as theirs. A uid other than 1001 needs a one-time chown of the
+    # home volume (new or existing) to the new uid/gid before starting.
     user: "${AB_RUNNER_UID:-1001}:${AB_RUNNER_GID:-1001}"
     env_file: .env
     environment:
