@@ -23,6 +23,7 @@ import { buildHandoffJson } from "@ab-runner/protocol/handoff"
 import type { Task } from "@ab-runner/protocol/tasks"
 import {
   formatRunLabel,
+  parseRunLabel,
   runStatusLabels,
   sessionLabels,
   type RunRequest,
@@ -421,6 +422,12 @@ export class Run {
     return { started: false, reason }
   }
 
+  /** Says why a request can't start. The `run` label stays: it names no run of ours. */
+  private async unstartable(reason: string): Promise<RunOutcome> {
+    await this.status("refused", reason)
+    return { started: false, reason }
+  }
+
   /** Runs it. Resolves when the run has ended and the board says so. */
   async execute(): Promise<RunOutcome> {
     const { board, machine } = this.deps
@@ -428,8 +435,22 @@ export class Run {
 
     // 1. The request still stands: the label names this run, and no runner started it yet.
     const thread = await board.thread(taskId)
-    if (thread.message.labels?.run !== this.runLabel)
+    const current = thread.message.labels?.run
+    if (current !== this.runLabel) {
+      // A label naming some run (a newer request, a cancel) is that run's to
+      // speak for. A missing or malformed one, such as a slash where the colon
+      // goes, names no run: say why this request can't start rather than
+      // leave its author waiting on silence.
+      if (!parseRunLabel(current))
+        return this.unstartable(
+          `Not started: ${
+            current
+              ? `the task's run label \`${current.slice(0, 80)}\` isn't a run label`
+              : "the task has no run label"
+          }. Set it to \`${this.runLabel}\` (\`<state>:<machine>/<harness>:<run id>\`), then post the request.`
+        )
       return { started: false, reason: "the run label has moved on" }
+    }
     const statuses = thread.replies.filter(
       (r) => r.labels?.kind === "run-status" && r.labels.run === this.id
     )
