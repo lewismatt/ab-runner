@@ -8,6 +8,14 @@ services:
     # image before a release publishes one: AB_RUNNER_IMAGE=ab-runner:dev
     image: ${AB_RUNNER_IMAGE:-ghcr.io/lewismatt/ab-runner:${AB_RUNNER_VERSION:-latest}}
     restart: unless-stopped
+    # Run as a host user whose uid/gid you choose: set AB_RUNNER_UID and
+    # AB_RUNNER_GID in .env to the host account that should own the
+    # container processes (e.g. a dedicated `agent` user, `id -u agent`).
+    # Unset, the image default (uid 1001) applies — which on some hosts is
+    # an unrelated person, so host `ps` and any bind-mounted files would
+    # show as theirs. Changing this on an existing volume needs a one-time
+    # chown of the volume to the new uid/gid before starting.
+    user: "${AB_RUNNER_UID:-1001}:${AB_RUNNER_GID:-1001}"
     env_file: .env
     environment:
       # Clones, worktrees and run logs live in the named volume below.
