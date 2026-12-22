@@ -473,11 +473,12 @@ export class Run {
     }
     if ((!this.input.chat || profile) && (adapter.models || request.choice)) {
       const models = await adapter.models?.().catch(() => undefined)
+      const choice = request.choice
       if (!supported(models, request.choice))
         return this.refuse(
           models
-            ? `Not started: ${adapter.name} does not offer ${request.choice?.model} at ${request.choice?.effort} effort. Reopen the run dialog.`
-            : `Not started: ${adapter.name} model discovery failed, so ${request.choice?.model} at ${request.choice?.effort} effort could not be verified. Retry once discovery recovers.`
+            ? `Not started: ${adapter.name} does not offer ${choice?.model} at ${choice?.effort} effort. Reopen the run dialog.`
+            : `Not started: ${adapter.name} model discovery failed, so ${choice?.model} at ${choice?.effort} effort could not be verified. Retry once discovery recovers.`
         )
     }
     // 2. The prompt, from the task as it is before the claim.
