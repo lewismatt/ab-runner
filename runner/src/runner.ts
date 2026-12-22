@@ -25,7 +25,7 @@ import {
 } from "@ab-runner/protocol/runs/request"
 import { taskFromThread } from "./prompt"
 import pkg from "../package.json"
-import type { MessageView, RunnerBoard } from "./board"
+import { retryAfterMs, type MessageView, type RunnerBoard } from "./board"
 import { adoptRunRecords, sweepWorktrees } from "./cleanup"
 import {
   encodeModels,
@@ -69,8 +69,31 @@ import {
   type PrOpen,
 } from "./area"
 
+/** Waits `ms`, ending early if `signal` aborts. */
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    timer.unref?.()
+    signal.addEventListener("abort", done, { once: true })
+  })
+}
+
 export const RUNNER_VERSION = pkg.version
 export const DEFAULT_HEARTBEAT_MS = 5 * 60_000
+/**
+ * Safety backstop TTL for the cached registry while the live board feed is
+ * connected (ABR-16): live registry-channel events invalidate immediately, and
+ * policy/profile-sensitive launches always verify fresh state before claiming.
+ */
+export const DEFAULT_REGISTRY_TTL_MS = 15 * 60_000
+/** Maximum backoff between board feed retries (ABR-16). */
+const MAX_FEED_RETRY_MS = 5 * 60_000
 /** How often local logs and the store's transcripts are tidied (§14.8, §14.9). */
 export const DEFAULT_MAINTENANCE_MS = 24 * 3600_000
 /** How often worktrees of done tasks are looked for, besides at start and after each run (AB-81). */
@@ -126,6 +149,8 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   usageStore?: UsageStore
   /** Interval between periodic machine heartbeats (§14.9: 5 minutes). */
   heartbeatMs?: number
+  /** Safety backstop TTL for the cached registry while the live feed is up (ABR-16). */
+  registryTtlMs?: number
   /** How long to wait before following the board again after the feed fails. */
   retryMs?: number
   /** Interval between transcript tidy-ups: local logs past 7 days, store past retention. */
@@ -193,6 +218,8 @@ export class Runner {
   private readonly held = new Map<string, Held>()
   /** Requests whose area was just checked, so the next pump starts them without a second look. */
   private readonly checked = new Set<string>()
+  /** Requests whose registry was just freshly read in `handle()`, for an immediate launch pass (ABR-16). */
+  private readonly freshRegistryFor = new Set<string>()
   private areaTimer: ReturnType<typeof setInterval> | undefined
   private rechecking: Promise<void> | null = null
   private recheckAgain = false
@@ -200,6 +227,18 @@ export class Runner {
   // board-issued message id, since the run id is already visible on the task.
   private readonly automaticReplies = new Map<string, Promise<MessageView>>()
   private registry: RunnerRegistry | null = null
+  private registryAt = 0
+  private registryDirty = true
+  private registryGeneration = 0
+  private refreshing: {
+    generation: number
+    promise: Promise<RunnerRegistry>
+  } | null = null
+  private feedLive = false
+  /** Review-stage tasks already scanned while the feed is live and found ineligible (ABR-16). */
+  private readonly reviewChecked = new Set<string>()
+  private reviewsDirty = true
+  private reviewsGeneration = 0
   private readonly abort = new AbortController()
   private readonly now: () => Date
   private readonly log: (line: string) => void
@@ -209,12 +248,13 @@ export class Runner {
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined
   private heartbeatDirty = false
   private heartbeatRefresh = false
+  private heartbeatScanReviews = false
   private heartbeatRunning = false
   private heartbeatWork: Promise<void> = Promise.resolve()
   private maintenanceTimer: ReturnType<typeof setInterval> | undefined
   private sweepTimer: ReturnType<typeof setInterval> | undefined
   private sweeping: Promise<void> | null = null
-  private sweepAgain = false
+  private sweepTasks: Set<string> | "all" | null = null
   /** Set by `drain()`: start no new run, and leave requests for the next runner (AB-78). */
   private draining = false
   /** Set while the package store is pruned: no run starts meanwhile (AB-86). */
@@ -266,19 +306,63 @@ export class Runner {
     return this.runs.get(runId)?.run?.log ?? null
   }
 
-  /** Re-reads the registry: admins, projects, and this machine's settings. */
+  /** Marks cached registry and review scan state stale (ABR-16). */
+  private invalidateRegistry(): void {
+    this.registryDirty = true
+    this.registryGeneration++
+    this.reviewChecked.clear()
+    this.reviewsDirty = true
+    this.reviewsGeneration++
+  }
+
+  /** Whether the cached registry is clean and within its safety TTL while the feed is live. */
+  private registryFresh(requireLive = true): boolean {
+    if (!this.registry || this.registryDirty) return false
+    if (requireLive && !this.feedLive) return false
+    const ttl = this.options.registryTtlMs ?? DEFAULT_REGISTRY_TTL_MS
+    return this.now().getTime() - this.registryAt < ttl
+  }
+
+  /** Uses the cached registry when live and clean; otherwise reads fresh from the board. */
+  private async ensureRegistry(): Promise<{
+    registry: RunnerRegistry
+    fetched: boolean
+  }> {
+    if (this.registryFresh())
+      return { registry: this.registry!, fetched: false }
+    return { registry: await this.refresh(), fetched: true }
+  }
+
+  /** Re-reads the registry: admins, projects, and this machine's settings (single-flight per generation). */
   async refresh(): Promise<RunnerRegistry> {
-    const roots = await this.options.board.registryRoots()
-    const registry = readRegistry(
-      roots,
-      this.options.machine,
-      this.options.appPrincipal,
-      this.options.team
+    if (
+      this.refreshing &&
+      this.refreshing.generation === this.registryGeneration
     )
-    for (const problem of registry.problems) this.log(`registry: ${problem}`)
-    this.slots.resize(registry.machine.slots)
-    this.registry = registry
-    return registry
+      return this.refreshing.promise
+    const generation = this.registryGeneration
+    const promise = (async () => {
+      const roots = await this.options.board.registryRoots()
+      const registry = readRegistry(
+        roots,
+        this.options.machine,
+        this.options.appPrincipal,
+        this.options.team
+      )
+      for (const problem of registry.problems) this.log(`registry: ${problem}`)
+      this.slots.resize(registry.machine.slots)
+      this.registry = registry
+      this.registryAt = this.now().getTime()
+      if (this.registryGeneration === generation) this.registryDirty = false
+      return registry
+    })()
+    const inflight = { generation, promise }
+    this.refreshing = inflight
+    try {
+      return await promise
+    } finally {
+      if (this.refreshing === inflight) this.refreshing = null
+    }
   }
 
   /** Every endpoint this runner offers, its own first (AB-152). */
@@ -317,10 +401,11 @@ export class Runner {
       if (runId) this.log(`draining: left ${runId} for the restarted runner`)
       return "ignored"
     }
-    const registry = await this.refresh().catch((error) => {
+    const loaded = await this.ensureRegistry().catch((error) => {
       this.log(`registry read failed: ${String(error)}`)
-      return this.registry
+      return this.registry ? { registry: this.registry, fetched: false } : null
     })
+    const registry = loaded?.registry ?? null
     if (!registry || this.draining || (runId && this.handled.has(runId)))
       return "ignored"
 
@@ -382,6 +467,7 @@ export class Runner {
         if (area === "held") return "held"
         if (area === "dropped") return "ignored"
         this.checked.add(verdict.request.run)
+        if (loaded?.fetched) this.freshRegistryFor.add(verdict.request.run)
         this.slots.enqueue(verdict.request.run, item)
         this.pump()
         return "queued"
@@ -473,7 +559,7 @@ export class Runner {
         requestedLabel(item.request)
       ))
     ) {
-      const { message } = await board.thread(item.taskId)
+      const message = await board.threadRoot(item.taskId)
       if (message.labels.run !== queued) {
         this.held.delete(run)
         this.log(
@@ -667,6 +753,7 @@ export class Runner {
       const { id, item } = next
       const { channel } = item
       const fresh = this.checked.delete(id)
+      const registryJustFetched = this.freshRegistryFor.delete(id)
       const entry: RunEntry = {
         run: null,
         done: Promise.resolve(null),
@@ -684,32 +771,36 @@ export class Runner {
           })
           if (area !== "start") return null
         }
-        return this.launch(item, entry)
+        return this.launch(item, entry, registryJustFetched)
       })().finally(() => {
         this.slots.finish(id)
         this.runs.delete(id)
         if (!this.abort.signal.aborted) {
+          this.reviewsDirty = true
+          this.reviewsGeneration++
           this.pump()
-          this.beat()
+          this.beat(false, true)
           void this.recheckHeld()
-          void this.tidyWorktrees()
+          void this.tidyWorktrees(item.taskId)
           this.updateUsage()
         }
       })
     }
     // A request that didn't start in this pass waits, so it gets a fresh look.
     this.checked.clear()
-    if (filled) this.beat()
+    this.freshRegistryFor.clear()
+    if (filled) this.beat(false, false)
   }
 
   /**
    * Coalesces and serializes heartbeat writes so simultaneous slot changes
    * send one write with the latest `free` count and never land out of order.
    */
-  beat(refresh = false): void {
+  beat(refresh = false, scanReviews = true): void {
     if (this.abort.signal.aborted) return
     this.heartbeatDirty = true
     if (refresh) this.heartbeatRefresh = true
+    if (scanReviews) this.heartbeatScanReviews = true
     if (this.heartbeatRunning) return
     this.heartbeatRunning = true
     this.heartbeatWork = Promise.resolve().then(() => this.flushHeartbeats())
@@ -817,8 +908,14 @@ export class Runner {
         this.heartbeatDirty = false
         const shouldRefresh = this.heartbeatRefresh
         this.heartbeatRefresh = false
-        if (shouldRefresh || !this.registry) {
+        const shouldScanReviews = this.heartbeatScanReviews
+        this.heartbeatScanReviews = false
+        if (!this.registry) {
           await this.refresh().catch((error) =>
+            this.log(`registry read failed: ${String(error)}`)
+          )
+        } else if (shouldRefresh) {
+          await this.ensureRegistry().catch((error) =>
             this.log(`registry read failed: ${String(error)}`)
           )
         }
@@ -828,8 +925,13 @@ export class Runner {
           (shouldRefresh || !Object.keys(this.catalog).length)
         )
           await this.discover(this.registry)
-        if (this.registry?.reviews.enabled && this.slots.free)
-          await this.scanReviews().catch((error) =>
+        if (
+          shouldScanReviews &&
+          this.registry?.reviews.enabled &&
+          this.slots.free &&
+          (!this.feedLive || this.reviewsDirty)
+        )
+          await this.scanReviews(this.registry).catch((error) =>
             this.log(`review scan failed: ${String(error)}`)
           )
         const thread = this.registry?.machineThread
@@ -890,34 +992,49 @@ export class Runner {
 
   /** Scan at startup, on slot changes and on periodic heartbeats. The conditional
    * label elects one machine, even when an admin requests a review concurrently. */
-  async scanReviews() {
-    const registry = await this.refresh()
+  async scanReviews(prefetched?: RunnerRegistry) {
+    const registry = prefetched ?? (await this.refresh())
     const { board, machine } = this.options
     if (!registry.reviews.enabled || this.draining) return
     if (!Object.keys(this.catalog).length) await this.discover(registry)
     const enabled = this.enabledHarnesses(registry)
+    const generation = this.reviewsGeneration
+    let complete = true
     for (const project of registry.projects) {
-      if (!this.slots.free || this.draining || this.abort.signal.aborted) return
-      for (const root of await board
-        .openTasks(project.channel)
-        .catch((error) => {
-          this.log(`review scan of ${project.channel} failed: ${String(error)}`)
-          return []
-        })) {
+      if (!this.slots.free || this.draining || this.abort.signal.aborted) {
+        complete = false
+        return
+      }
+      const roots = await board.openTasks(project.channel).catch((error) => {
+        complete = false
+        this.log(`review scan of ${project.channel} failed: ${String(error)}`)
+        return []
+      })
+      for (const root of roots) {
         if (
           root.labels.stage !== "review" ||
           isLiveRun(parseRunLabel(root.labels.run))
         )
           continue
+        if (!root.labels.key) continue
+        if (root.task?.state && root.task.state !== "ready") continue
+        if ((root.labels.review ?? project.review) !== "agent") continue
+        if (this.feedLive && this.reviewChecked.has(root.id)) continue
         const thread = await board.thread(root.id)
         const task = taskFromThread(thread, project)
-        if (runRefusal(task)) continue
+        if (runRefusal(task)) {
+          this.reviewChecked.add(root.id)
+          continue
+        }
         const harness = registry.reviews.reviewers.find(
           (h) =>
             enabled.includes(h) &&
             canReview(task, h, registry.reviews.reviewers)
         )
-        if (!harness) continue
+        if (!harness) {
+          this.reviewChecked.add(root.id)
+          continue
+        }
         // One automatic attempt per handoff. A failed review can be retried by hand.
         const last = thread.replies.findLastIndex(
           (r) => r.id === task.latestHandoff?.id
@@ -932,10 +1049,14 @@ export class Runner {
                 r.labels.kind === "run" &&
                 r.labels.mode === "review"
             )
-        )
+        ) {
+          this.reviewChecked.add(root.id)
           continue
-        if (!this.slots.free || this.draining || this.abort.signal.aborted)
+        }
+        if (!this.slots.free || this.draining || this.abort.signal.aborted) {
+          complete = false
           return
+        }
         const request: RunRequest = {
           run: `r_${randomBytes(5).toString("hex")}`,
           machine,
@@ -966,18 +1087,22 @@ export class Runner {
         }
       }
     }
+    if (complete && this.reviewsGeneration === generation)
+      this.reviewsDirty = false
   }
 
   private async launch(
     item: Pending,
-    entry: RunEntry
+    entry: RunEntry,
+    registryJustFetched = false
   ): Promise<RunOutcome | null> {
     const { board, adapters } = this.options
     try {
       if (
-        item.request.mode === "review" ||
-        item.orchestrated ||
-        item.request.profile
+        !registryJustFetched &&
+        (item.request.mode === "review" ||
+          item.orchestrated ||
+          item.request.profile)
       )
         await this.refresh().catch(async (error) => {
           await this.cancelRequest(item.taskId, item.request)
@@ -1017,7 +1142,8 @@ export class Runner {
         await this.cancelRequest(item.taskId, item.request)
         return null
       }
-      const { message } = await board.thread(item.taskId)
+      const thread = await board.thread(item.taskId)
+      const { message } = thread
       const project = item.chat
         ? this.registry?.machineThread &&
           message.labels.kind === "chat" &&
@@ -1087,6 +1213,7 @@ export class Runner {
           profile,
           reviews: this.registry?.reviews,
           dispatch: this.registry?.dispatch,
+          initialThread: thread,
         }
       ))
       const outcome = await run.execute()
@@ -1235,7 +1362,9 @@ export class Runner {
     } catch (error) {
       this.log(`tidying local logs failed: ${String(error)}`)
     }
-    const registry = await this.refresh().catch(() => this.registry)
+    const registry = this.registryFresh(false)
+      ? this.registry
+      : await this.refresh().catch(() => this.registry)
     if (!registry) return
     await transcripts
       .applyRetention(registry.retention)
@@ -1339,17 +1468,21 @@ export class Runner {
    * Removes the worktrees of completed and cancelled tasks that are safe to
    * remove (AB-81): never one a run here is live on, nor one with uncommitted
    * or unpushed work. One sweep at a time; a call during one runs another
-   * after it. Never throws.
+   * after it. Passing `taskId` checks only that task's ledger entry (ABR-16);
+   * omitting it checks the whole ledger. Never throws.
    */
-  tidyWorktrees(): Promise<void> {
+  tidyWorktrees(taskId?: string): Promise<void> {
     if (this.abort.signal.aborted) return Promise.resolve()
-    if (this.sweeping) {
-      this.sweepAgain = true
-      return this.sweeping
+    if (taskId === undefined) this.sweepTasks = "all"
+    else if (this.sweepTasks !== "all") {
+      this.sweepTasks ??= new Set()
+      this.sweepTasks.add(taskId)
     }
+    if (this.sweeping) return this.sweeping
     const once = async () => {
-      do {
-        this.sweepAgain = false
+      while (this.sweepTasks !== null && !this.abort.signal.aborted) {
+        const scope = this.sweepTasks
+        this.sweepTasks = null
         await sweepWorktrees({
           board: this.options.board,
           machine: this.options.machine,
@@ -1357,13 +1490,14 @@ export class Runner {
           reposDir: this.options.reposDir,
           liveTasks: () =>
             new Set([...this.runs.values()].map((r) => r.taskId)),
+          ...(scope === "all" ? {} : { taskIds: scope }),
           signal: this.abort.signal,
           log: this.log,
         }).catch((error) =>
           this.log(`tidying worktrees failed: ${String(error)}`)
         )
         await this.reapLeftovers()
-      } while (this.sweepAgain && !this.abort.signal.aborted)
+      }
     }
     this.sweeping = once().finally(() => (this.sweeping = null))
     return this.sweeping
@@ -1425,28 +1559,50 @@ export class Runner {
     )
     this.heartbeatTimer.unref?.()
     this.log(`following run requests for ${machine} (slots ${this.slots.size})`)
+    const baseRetryMs = this.options.retryMs ?? 30_000
+    let feedFailures = 0
     try {
       while (!signal.aborted) {
         try {
-          for await (const { cursor: at, message } of board.runRequests(
-            machine,
-            cursor,
-            signal
-          )) {
-            cursor = at
-            await this.handle(message).catch((error) =>
-              this.log(`request ${message.id} failed: ${String(error)}`)
-            )
+          for await (const event of board.follow(machine, cursor, signal, {
+            onLive: () => {
+              this.feedLive = true
+              feedFailures = 0
+            },
+          })) {
+            cursor = event.cursor
+            if (event.kind === "registry") {
+              this.invalidateRegistry()
+            } else if (event.kind === "activity") {
+              this.reviewChecked.delete(event.threadId)
+              this.reviewsDirty = true
+              this.reviewsGeneration++
+            } else if (event.kind === "request") {
+              this.reviewChecked.delete(event.message.re!)
+              this.reviewsDirty = true
+              this.reviewsGeneration++
+              await this.handle(event.message).catch((error) =>
+                this.log(`request ${event.message.id} failed: ${String(error)}`)
+              )
+            }
           }
         } catch (error) {
+          this.feedLive = false
+          this.invalidateRegistry()
           if (signal.aborted) break
-          this.log(`board feed failed, retrying: ${String(error)}`)
-          await new Promise((r) =>
-            setTimeout(r, this.options.retryMs ?? 30_000)
+          const backoff = Math.min(
+            MAX_FEED_RETRY_MS,
+            baseRetryMs * 2 ** Math.min(feedFailures++, 4)
           )
+          const waitMs = Math.max(backoff, retryAfterMs(error))
+          this.log(
+            `board feed failed, retrying in ${Math.round(waitMs / 1000)}s: ${String(error)}`
+          )
+          await sleepAbortable(waitMs, signal)
         }
       }
     } finally {
+      this.feedLive = false
       clearInterval(this.usageTimer)
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = undefined
@@ -1487,7 +1643,7 @@ export class Runner {
         this.log(`draining: left ${id} queued for the restarted runner`)
       }
       this.held.clear()
-      this.beat()
+      this.beat(false, false)
     }
     const ids = [...this.runs.keys()]
     this.log(
