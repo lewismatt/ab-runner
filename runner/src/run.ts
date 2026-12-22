@@ -41,6 +41,7 @@ import {
   isBoardError,
   type MessageView,
   type RunnerBoard,
+  type ThreadRead,
 } from "./board"
 import type { HarnessAdapter, TurnEnd } from "./harness/types"
 import { dockerEnvironment } from "./docker"
@@ -191,6 +192,8 @@ export type RunInput = {
   project: RegistryProject | null
   profile?: AgentProfile
   dispatch?: DispatchMode
+  /** Thread already read at launch, avoiding a back-to-back duplicate read (ABR-16). */
+  initialThread?: ThreadRead
 }
 
 /** How a run came out: not started (and why), or the session it recorded. */
@@ -434,7 +437,7 @@ export class Run {
     const { taskId, request, project } = this.input
 
     // 1. The request still stands: the label names this run, and no runner started it yet.
-    const thread = await board.thread(taskId)
+    const thread = this.input.initialThread ?? (await board.thread(taskId))
     const current = thread.message.labels?.run
     if (current !== this.runLabel) {
       // A label naming some run (a newer request, a cancel) is that run's to
@@ -1041,9 +1044,12 @@ export class Run {
    * or handed off (a `kind=handoff` or `kind=review` reply as the harness)
    * and let it go? A cancel isn't the agent's: only an owner or admin cancels.
    */
-  private async agentSettled(): Promise<boolean> {
-    if (this.input.chat) return false
-    if (this.settledByAgent) return true
+  private async readSettlement(): Promise<{
+    settled: boolean
+    taskState: string | undefined
+  }> {
+    if (this.input.chat) return { settled: false, taskState: undefined }
+    if (this.settledByAgent) return { settled: true, taskState: undefined }
     const { message, replies } = await this.deps.board.thread(this.input.taskId)
     const state = message.task?.state
     const since = new Date(this.startedAt).toISOString()
@@ -1058,7 +1064,11 @@ export class Run {
       state === "blocked" ||
       state === "failed" ||
       (state !== "claimed" && state !== "canceled" && handedOff)
-    return this.settledByAgent
+    return { settled: this.settledByAgent, taskState: state }
+  }
+
+  private async agentSettled(): Promise<boolean> {
+    return (await this.readSettlement()).settled
   }
 
   /** Sets the next heartbeat, timed by the lease the board last granted (AB-91). */
@@ -1219,14 +1229,12 @@ export class Run {
     // A claim still held when the CLI exits is released (§14.3 step 7), unless the agent settled it.
     // If the board can't be read, the claim is left to lapse within its lease.
     let releasedByRunner = false
-    const settled = this.input.chat
-      ? true
-      : await this.attempt("reading the task", () => this.agentSettled())
+    const settlement = this.input.chat
+      ? { settled: true, taskState: undefined }
+      : await this.attempt("reading the task", () => this.readSettlement())
+    const settled = settlement?.settled
     if (settled === false) {
-      const root = await this.attempt("reading the task", () =>
-        board.thread(taskId)
-      )
-      if (this.manual !== "stop" && root?.message.task?.state === "claimed")
+      if (this.manual !== "stop" && settlement?.taskState === "claimed")
         releasedByRunner =
           (await this.attempt("release", () =>
             board.claims.release(taskId, this.harness)

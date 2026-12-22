@@ -12,7 +12,6 @@ import { dockerExecutor } from "./endpoints/docker"
 import type { Executor } from "./endpoints/executor"
 import { sshExecutor, sshVia } from "./endpoints/ssh"
 import { addSandboxTime, monthStore } from "./sandbox/usage"
-import { readRegistry } from "./registry"
 import { billing, findEndpoint } from "@ab-runner/protocol/runs/endpoints"
 import {
   blobUsageStore,
@@ -165,7 +164,7 @@ const discoverEndpoint = Object.fromEntries(
     return [[remote.endpoint.environment, discover]]
   })
 )
-const runner = new Runner({
+const runner: Runner = new Runner({
   executors,
   remoteAdapters,
   discoverEndpoint,
@@ -180,12 +179,7 @@ const runner = new Runner({
     const { cents } = price
     if (!cents) return false
     if (config.transcripts?.kind !== "blob") return false
-    const { capCents } = readRegistry(
-      await board.registryRoots(),
-      config.machine,
-      config.appPrincipal,
-      config.team
-    )
+    const { capCents } = await runner.refresh()
     return reserve(spendStore(config.transcripts.token), capCents, cents)
   },
   board,

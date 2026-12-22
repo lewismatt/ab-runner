@@ -241,18 +241,26 @@ from the board.
 1. An admin presses Run. The board app writes a run request on the task's
    thread, as its production deployment, naming the machine, endpoint, harness,
    model and effort.
-2. The runner sees the request, checks it was written by the app for an admin,
-   and checks the endpoint has a free slot and offers that model.
-   A request is also answered, never ignored, when the task's `run` label isn't
-   a run label (`<state>:<machine>/<harness>:<run id>`, for example
-   `requested:linux1/codex:r_3fa9c1d2e4`) or is missing: the runner replies
-   `refused` with the label to set. A label naming another run (a newer request
-   or a cancel) still drops the request quietly. For a review, it also checks
-   the task's stage, review policy, latest `kind=handoff` author and configured
-   reviewers, reporting the specific failed condition if refused. A person or
-   profile that implemented outside a run can post the handoff in the same way
-   as a runner's harness.
-3. It claims the task for the harness, makes a worktree on the task's branch
+2. The runner follows the board's event feed without a server-side label filter
+   (long-polling and filtering events in memory) and keeps a single-flight
+   cached registry while the feed is live. Registry root changes (excluding
+   runner heartbeat writes), feed errors, and a 15-minute safety TTL invalidate
+   and refresh the cache; invalidated reads never overwrite newer state.
+3. When a request arrives, the runner checks it against the cached registry (or
+   reads fresh when stale or offline) to confirm it was written by the app for
+   an admin and that the endpoint has a free slot and offers that model.
+   Before claiming and launching any review, orchestrated, or profile run
+   (whether starting immediately or after waiting), it always reads a fresh
+   registry so policy and profile changes take effect. A request whose task
+   `run` label is missing or malformed is answered `refused` with the label to
+   set, never ignored; a label naming another run drops quietly. Review
+   refusals name the specific failed condition.
+4. For automatic reviews, the runner skips ineligible tasks it already checked
+   while the feed is live. Thread activity, registry changes, run finishes,
+   feed reconnects, and periodic 15-minute reconciliation clear the skip cache
+   so missed activity recovers; in-flight scans never re-cache invalidated
+   tasks.
+5. It claims the task for the harness, makes a worktree on the task's branch
    and writes a brief: the task, the latest review, how to hand off, and board
    rules for filing follow-up work. With `RUNNER_TOOLS_REPO` set, it first
    brings the board tools checkout to the board app's newest main (installing
@@ -260,10 +268,11 @@ from the board.
    names that folder for `pnpm task` and `pnpm nit`; agents never pick a task
    key. If the refresh fails, or the run is on another endpoint, the brief says
    the tools aren't available instead, and so does the run's started status.
-4. It starts the CLI and streams its output to the run's log and, over the
+6. It starts the CLI and streams its output to the run's log and, over the
    tailnet, to the board's live view.
-5. When the agent hands off, or stops, the runner records the session on the
-   thread, uploads the transcript, and cleans up.
+7. When the agent hands off, or stops, the runner records the session on the
+   thread, uploads the transcript, and cleans up (sweeping only the finished
+   task's worktree ledger entry; startup and hourly sweeps check the rest).
 
 The runner only calls out: to the board, to GitHub and to the endpoints. It
 opens nothing to the internet. The live view is served over Tailscale only.

@@ -16,7 +16,13 @@
 import type { Env } from "../exec"
 import { isLoopbackHttpUrl } from "../loopback"
 import { declarationsText } from "@ab-runner/protocol/runs/endpoints"
-import { board, BoardError, type Board, type MessageView } from "@vercel/board"
+import {
+  board,
+  BoardError,
+  type Board,
+  type BoardEventView,
+  type MessageView,
+} from "@vercel/board"
 import type { Claims } from "./claims"
 
 export type { MessageView, TaskView } from "@vercel/board"
@@ -60,6 +66,16 @@ export function createTeamHandle(env: Env, team: string): Board {
 /** Is this error the board's `code`? */
 export function isBoardError(error: unknown, code: string): boolean {
   return error instanceof BoardError && error.code === code
+}
+
+/** Milliseconds the board asked to wait (`Retry-After` on a 429), or 0 when absent. */
+export function retryAfterMs(error: unknown): number {
+  return error instanceof BoardError &&
+    typeof error.retryAfter === "number" &&
+    Number.isFinite(error.retryAfter) &&
+    error.retryAfter > 0
+    ? error.retryAfter * 1000
+    : 0
 }
 
 export type ThreadRead = { message: MessageView; replies: MessageView[] }
@@ -107,6 +123,40 @@ const UNEDITABLE = new Set([
   "not_found",
 ])
 
+/**
+ * Long-poll wait per feed call, in seconds (ABR-16). `@vercel/board` allows up
+ * to 300s (each HTTP wait is capped at 25s internally), avoiding an extra
+ * unwaited read between 25s windows (~5/min idle instead of ~7.2/min).
+ */
+export const FEED_WAIT_S = 300
+
+const HEARTBEAT_KEYS = new Set(["seen", "free", "runner", "endpoint"])
+const isHeartbeatKey = (key: string) =>
+  HEARTBEAT_KEYS.has(key) ||
+  key.startsWith("free.") ||
+  key.startsWith("models-")
+
+/** True when a registry-channel event is purely a runner's machine heartbeat label write. */
+function isHeartbeatChange(event: BoardEventView, ownProfile: string): boolean {
+  if (event.type !== "labels.changed") return false
+  if (event.message?.labels?.kind !== "machine") return false
+  if (event.payload.unset.length > 0) return false
+  const keys = Object.keys(event.payload.set)
+  if (keys.length === 0) return true
+  const profile = authorOf({ by: event.payload.by }).profile
+  if (profile === ownProfile) return keys.every(isHeartbeatKey)
+  return (
+    Boolean(profile?.startsWith("runner-")) &&
+    keys.every((k) => HEARTBEAT_KEYS.has(k) || k.startsWith("free."))
+  )
+}
+
+export type BoardFeedEvent =
+  | { kind: "request"; cursor: string; message: MessageView }
+  | { kind: "registry"; cursor: string }
+  | { kind: "activity"; cursor: string; channel: string; threadId: string }
+  | { kind: "cursor"; cursor: string }
+
 /** The handful of board calls the runner makes. */
 export class RunnerBoard {
   readonly claims: Claims
@@ -139,6 +189,14 @@ export class RunnerBoard {
         return roots.filter((r) => !r.deleted)
       before = page.older
     }
+  }
+
+  /**
+   * Just a thread's root message: one page however many replies the thread has
+   * (ABR-16), for callers that only read task state or root labels.
+   */
+  async threadRoot(id: string): Promise<MessageView> {
+    return (await this.team.thread(id, { limit: 1 })).message
   }
 
   /**
@@ -184,22 +242,81 @@ export class RunnerBoard {
   }
 
   /**
-   * Run request replies for `machine` as they're posted, from `after`. The
-   * SDK long-polls and backs off on failures (D21); abort `signal` to stop.
+   * Follows the board from `after` without a server-side `label` filter
+   * (ABR-16): passing `label` to `@vercel/board` makes the SDK fetch every
+   * active thread's root on non-matching events and triggers a 1s busy-poll
+   * loop during bursts. Filtering in JS avoids both and lets the same feed
+   * notice registry-channel changes and work-channel activity with no extra
+   * requests. Throws on poll errors so the caller controls backoff and
+   * invalidates caches.
+   */
+  async *follow(
+    machine: string,
+    after: string,
+    signal: AbortSignal,
+    hooks?: { onLive?: () => void }
+  ): AsyncGenerator<BoardFeedEvent> {
+    let cursor = after
+    let answered = false
+    while (!signal.aborted) {
+      const page = await this.team.poll(
+        { after: cursor, wait: answered ? FEED_WAIT_S : 0 },
+        signal
+      )
+      if (!answered) {
+        answered = true
+        hooks?.onLive?.()
+      }
+      let emitted = false
+      for (const event of page.events) {
+        cursor = event.cursor
+        const msg = event.message
+        if (
+          event.type === "message.posted" &&
+          msg &&
+          msg.re !== null &&
+          msg.labels?.kind === "run" &&
+          msg.labels.machine === machine
+        ) {
+          emitted = true
+          yield { kind: "request", cursor: event.cursor, message: msg }
+          continue
+        }
+        if (msg?.channel === REGISTRY_CHANNEL) {
+          if (msg.re === null && !isHeartbeatChange(event, this.profile)) {
+            emitted = true
+            yield { kind: "registry", cursor: event.cursor }
+          }
+          continue
+        }
+        if (msg?.channel) {
+          emitted = true
+          yield {
+            kind: "activity",
+            cursor: event.cursor,
+            channel: msg.channel,
+            threadId: msg.re ?? msg.id,
+          }
+        }
+      }
+      if (page.cursor !== cursor || (!emitted && page.events.length > 0)) {
+        cursor = page.cursor
+        yield { kind: "cursor", cursor }
+      }
+    }
+  }
+
+  /**
+   * Run request replies for `machine` as they're posted, from `after`.
    */
   async *runRequests(
     machine: string,
     after: string,
     signal: AbortSignal
   ): AsyncGenerator<{ cursor: string; message: MessageView }> {
-    const feed = this.team.events(
-      { label: { kind: "run", machine }, after },
-      { signal }
-    )
-    for await (const event of feed) {
-      if (event.type !== "message.posted" || !event.message) continue
-      if (event.message.re === null) continue
-      yield { cursor: event.cursor, message: event.message }
+    for await (const event of this.follow(machine, after, signal)) {
+      if (event.kind === "request")
+        yield { cursor: event.cursor, message: event.message }
     }
   }
 
