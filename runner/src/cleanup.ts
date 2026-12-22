@@ -306,7 +306,11 @@ async function keepReason(
   const SCRATCH = new Set(["findings.md", "summary.md", "verdict.md"])
   const dirty = status.output
     .split("\n")
-    .filter((line) => line.trim() && !(line.startsWith("?? ") && SCRATCH.has(line.slice(3).trim())))
+    .filter(
+      (line) =>
+        line.trim() &&
+        !(line.startsWith("?? ") && SCRATCH.has(line.slice(3).trim()))
+    )
   if (dirty.length)
     return { kind: "uncommitted", words: "it has uncommitted changes" }
   const ahead = await git([
