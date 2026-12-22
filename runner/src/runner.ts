@@ -87,9 +87,10 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 export const RUNNER_VERSION = pkg.version
 export const DEFAULT_HEARTBEAT_MS = 5 * 60_000
 /**
- * Safety backstop TTL for the cached registry while the live board feed is
- * connected (ABR-16): live registry-channel events invalidate immediately, and
- * policy/profile-sensitive launches always verify fresh state before claiming.
+ * Safety backstop TTL for the cached registry and review skip-cache while the
+ * live board feed is connected (ABR-16): live events invalidate immediately,
+ * policy/profile-sensitive launches always verify fresh state before claiming,
+ * and periodic reconciliation recovers any missed activity.
  */
 export const DEFAULT_REGISTRY_TTL_MS = 15 * 60_000
 /** Maximum backoff between board feed retries (ABR-16). */
@@ -218,8 +219,6 @@ export class Runner {
   private readonly held = new Map<string, Held>()
   /** Requests whose area was just checked, so the next pump starts them without a second look. */
   private readonly checked = new Set<string>()
-  /** Requests whose registry was just freshly read in `handle()`, for an immediate launch pass (ABR-16). */
-  private readonly freshRegistryFor = new Set<string>()
   private areaTimer: ReturnType<typeof setInterval> | undefined
   private rechecking: Promise<void> | null = null
   private recheckAgain = false
@@ -230,15 +229,17 @@ export class Runner {
   private registryAt = 0
   private registryDirty = true
   private registryGeneration = 0
+  private registryAppliedGeneration = -1
   private refreshing: {
     generation: number
-    promise: Promise<RunnerRegistry>
+    promise: Promise<RunnerRegistry | null>
   } | null = null
   private feedLive = false
   /** Review-stage tasks already scanned while the feed is live and found ineligible (ABR-16). */
   private readonly reviewChecked = new Set<string>()
   private reviewsDirty = true
   private reviewsGeneration = 0
+  private reviewCheckedAt = 0
   private readonly abort = new AbortController()
   private readonly now: () => Date
   private readonly log: (line: string) => void
@@ -313,6 +314,7 @@ export class Runner {
     this.reviewChecked.clear()
     this.reviewsDirty = true
     this.reviewsGeneration++
+    this.reviewCheckedAt = 0
   }
 
   /** Whether the cached registry is clean and within its safety TTL while the feed is live. */
@@ -324,45 +326,73 @@ export class Runner {
   }
 
   /** Uses the cached registry when live and clean; otherwise reads fresh from the board. */
-  private async ensureRegistry(): Promise<{
-    registry: RunnerRegistry
-    fetched: boolean
-  }> {
-    if (this.registryFresh())
-      return { registry: this.registry!, fetched: false }
-    return { registry: await this.refresh(), fetched: true }
+  private async ensureRegistry(): Promise<RunnerRegistry> {
+    if (this.registryFresh()) return this.registry!
+    return this.refresh()
   }
 
-  /** Re-reads the registry: admins, projects, and this machine's settings (single-flight per generation). */
+  /**
+   * Re-reads the registry: admins, projects, and this machine's settings
+   * (single-flight per generation). Invalidated reads never publish state or
+   * get returned to callers.
+   */
   async refresh(): Promise<RunnerRegistry> {
-    if (
-      this.refreshing &&
-      this.refreshing.generation === this.registryGeneration
-    )
-      return this.refreshing.promise
-    const generation = this.registryGeneration
-    const promise = (async () => {
-      const roots = await this.options.board.registryRoots()
-      const registry = readRegistry(
-        roots,
-        this.options.machine,
-        this.options.appPrincipal,
-        this.options.team
+    const maxAttempts = 5
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (
+        this.refreshing &&
+        this.refreshing.generation === this.registryGeneration
+      ) {
+        const shared = await this.refreshing.promise
+        if (shared) return shared
+        if (
+          this.registry &&
+          !this.registryDirty &&
+          this.registryAppliedGeneration === this.registryGeneration
+        )
+          return this.registry
+        continue
+      }
+      const generation = this.registryGeneration
+      const startedAt = this.now().getTime()
+      const promise = (async () => {
+        const roots = await this.options.board.registryRoots()
+        const registry = readRegistry(
+          roots,
+          this.options.machine,
+          this.options.appPrincipal,
+          this.options.team
+        )
+        if (this.registryGeneration !== generation) return null
+        for (const problem of registry.problems)
+          this.log(`registry: ${problem}`)
+        this.slots.resize(registry.machine.slots)
+        this.registry = registry
+        this.registryAt = startedAt
+        this.registryDirty = false
+        this.registryAppliedGeneration = generation
+        return registry
+      })()
+      const inflight = { generation, promise }
+      this.refreshing = inflight
+      let result: RunnerRegistry | null
+      try {
+        result = await promise
+      } finally {
+        if (this.refreshing === inflight) this.refreshing = null
+      }
+      if (result) return result
+      // A newer generation already published and is still clean.
+      if (
+        this.registry &&
+        !this.registryDirty &&
+        this.registryAppliedGeneration === this.registryGeneration
       )
-      for (const problem of registry.problems) this.log(`registry: ${problem}`)
-      this.slots.resize(registry.machine.slots)
-      this.registry = registry
-      this.registryAt = this.now().getTime()
-      if (this.registryGeneration === generation) this.registryDirty = false
-      return registry
-    })()
-    const inflight = { generation, promise }
-    this.refreshing = inflight
-    try {
-      return await promise
-    } finally {
-      if (this.refreshing === inflight) this.refreshing = null
+        return this.registry
+      if (this.abort.signal.aborted)
+        throw new Error("Runner stopped while refreshing registry.")
     }
+    throw new Error("Registry kept changing while refreshing.")
   }
 
   /** Every endpoint this runner offers, its own first (AB-152). */
@@ -401,11 +431,10 @@ export class Runner {
       if (runId) this.log(`draining: left ${runId} for the restarted runner`)
       return "ignored"
     }
-    const loaded = await this.ensureRegistry().catch((error) => {
+    const registry = await this.ensureRegistry().catch((error) => {
       this.log(`registry read failed: ${String(error)}`)
-      return this.registry ? { registry: this.registry, fetched: false } : null
+      return this.registry
     })
-    const registry = loaded?.registry ?? null
     if (!registry || this.draining || (runId && this.handled.has(runId)))
       return "ignored"
 
@@ -467,7 +496,6 @@ export class Runner {
         if (area === "held") return "held"
         if (area === "dropped") return "ignored"
         this.checked.add(verdict.request.run)
-        if (loaded?.fetched) this.freshRegistryFor.add(verdict.request.run)
         this.slots.enqueue(verdict.request.run, item)
         this.pump()
         return "queued"
@@ -753,7 +781,6 @@ export class Runner {
       const { id, item } = next
       const { channel } = item
       const fresh = this.checked.delete(id)
-      const registryJustFetched = this.freshRegistryFor.delete(id)
       const entry: RunEntry = {
         run: null,
         done: Promise.resolve(null),
@@ -771,7 +798,7 @@ export class Runner {
           })
           if (area !== "start") return null
         }
-        return this.launch(item, entry, registryJustFetched)
+        return this.launch(item, entry)
       })().finally(() => {
         this.slots.finish(id)
         this.runs.delete(id)
@@ -788,7 +815,6 @@ export class Runner {
     }
     // A request that didn't start in this pass waits, so it gets a fresh look.
     this.checked.clear()
-    this.freshRegistryFor.clear()
     if (filled) this.beat(false, false)
   }
 
@@ -925,15 +951,19 @@ export class Runner {
           (shouldRefresh || !Object.keys(this.catalog).length)
         )
           await this.discover(this.registry)
+        const reconcileMs =
+          this.options.registryTtlMs ?? DEFAULT_REGISTRY_TTL_MS
+        const reviewsStale =
+          this.now().getTime() - this.reviewCheckedAt >= reconcileMs
         if (
           shouldScanReviews &&
           this.registry?.reviews.enabled &&
           this.slots.free &&
-          (!this.feedLive || this.reviewsDirty)
+          (!this.feedLive || this.reviewsDirty || reviewsStale)
         )
-          await this.scanReviews(this.registry).catch((error) =>
-            this.log(`review scan failed: ${String(error)}`)
-          )
+          await this.scanReviews(this.registry, {
+            force: reviewsStale,
+          }).catch((error) => this.log(`review scan failed: ${String(error)}`))
         const thread = this.registry?.machineThread
         if (!thread) continue
         await this.usage.initialize()
@@ -992,13 +1022,27 @@ export class Runner {
 
   /** Scan at startup, on slot changes and on periodic heartbeats. The conditional
    * label elects one machine, even when an admin requests a review concurrently. */
-  async scanReviews(prefetched?: RunnerRegistry) {
+  async scanReviews(
+    prefetched?: RunnerRegistry,
+    options?: { force?: boolean }
+  ) {
     const registry = prefetched ?? (await this.refresh())
     const { board, machine } = this.options
     if (!registry.reviews.enabled || this.draining) return
     if (!Object.keys(this.catalog).length) await this.discover(registry)
     const enabled = this.enabledHarnesses(registry)
+    const force = Boolean(options?.force)
+    if (force) {
+      this.reviewChecked.clear()
+      this.reviewsDirty = true
+      this.reviewsGeneration++
+    }
+    const startedAt = this.now().getTime()
+    const fullScan = force || this.reviewCheckedAt === 0
     const generation = this.reviewsGeneration
+    const markChecked = (taskId: string) => {
+      if (this.reviewsGeneration === generation) this.reviewChecked.add(taskId)
+    }
     let complete = true
     for (const project of registry.projects) {
       if (!this.slots.free || this.draining || this.abort.signal.aborted) {
@@ -1023,7 +1067,7 @@ export class Runner {
         const thread = await board.thread(root.id)
         const task = taskFromThread(thread, project)
         if (runRefusal(task)) {
-          this.reviewChecked.add(root.id)
+          markChecked(root.id)
           continue
         }
         const harness = registry.reviews.reviewers.find(
@@ -1032,7 +1076,7 @@ export class Runner {
             canReview(task, h, registry.reviews.reviewers)
         )
         if (!harness) {
-          this.reviewChecked.add(root.id)
+          markChecked(root.id)
           continue
         }
         // One automatic attempt per handoff. A failed review can be retried by hand.
@@ -1050,7 +1094,7 @@ export class Runner {
                 r.labels.mode === "review"
             )
         ) {
-          this.reviewChecked.add(root.id)
+          markChecked(root.id)
           continue
         }
         if (!this.slots.free || this.draining || this.abort.signal.aborted) {
@@ -1087,31 +1131,32 @@ export class Runner {
         }
       }
     }
-    if (complete && this.reviewsGeneration === generation)
+    if (complete && this.reviewsGeneration === generation) {
       this.reviewsDirty = false
+      if (fullScan) this.reviewCheckedAt = startedAt
+    }
   }
 
   private async launch(
     item: Pending,
-    entry: RunEntry,
-    registryJustFetched = false
+    entry: RunEntry
   ): Promise<RunOutcome | null> {
     const { board, adapters } = this.options
     try {
+      let registry = this.registry
       if (
-        !registryJustFetched &&
-        (item.request.mode === "review" ||
-          item.orchestrated ||
-          item.request.profile)
+        item.request.mode === "review" ||
+        item.orchestrated ||
+        item.request.profile
       )
-        await this.refresh().catch(async (error) => {
+        registry = await this.refresh().catch(async (error) => {
           await this.cancelRequest(item.taskId, item.request)
           throw error
         })
       if (
         item.orchestrated &&
         !directDispatch(
-          this.registry?.dispatch ?? "press",
+          registry?.dispatch ?? "press",
           findEndpoint({ endpoints: this.endpoints }, item.request.environment)
             ?.environment === "home"
             ? "home"
@@ -1127,7 +1172,7 @@ export class Runner {
         return null
       }
       const profile = item.request.profile
-        ? this.registry?.profiles.find((p) => p.name === item.request.profile)
+        ? registry?.profiles.find((p) => p.name === item.request.profile)
         : undefined
       if (
         item.request.profile &&
@@ -1145,21 +1190,21 @@ export class Runner {
       const thread = await board.thread(item.taskId)
       const { message } = thread
       const project = item.chat
-        ? this.registry?.machineThread &&
+        ? registry?.machineThread &&
           message.labels.kind === "chat" &&
           (message.labels.repo ?? "") === item.chat.repo &&
           message.labels.profile === item.request.profile &&
           message.text === item.chat.prompt
-          ? this.registry.projects.find((p) => p.repo === item.chat?.repo)
+          ? registry.projects.find((p) => p.repo === item.chat?.repo)
           : null
-        : this.registry && projectFor(this.registry, message.channel)
+        : registry && projectFor(registry, message.channel)
       const scratchChat =
         !!item.chat &&
         profile?.workspace === "none" &&
         message.labels.kind === "chat" &&
         message.labels.profile === profile.name &&
         message.text === item.chat.prompt &&
-        this.registry?.machineThread
+        registry?.machineThread
       if (!project && !scratchChat) {
         await board.reply(
           item.taskId,
@@ -1211,8 +1256,8 @@ export class Runner {
           ...item,
           project: project ?? null,
           profile,
-          reviews: this.registry?.reviews,
-          dispatch: this.registry?.dispatch,
+          reviews: registry?.reviews,
+          dispatch: registry?.dispatch,
           initialThread: thread,
         }
       ))

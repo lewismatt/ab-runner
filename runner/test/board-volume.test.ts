@@ -7,13 +7,24 @@ import {
   defaultOrchestrator,
   profileText,
 } from "@ab-runner/protocol/runs/profiles"
-import { FEED_WAIT_S, retryAfterMs, type RunnerBoard } from "../src/board"
+import { RunnerBoard, FEED_WAIT_S, retryAfterMs, sdkClaims } from "../src/board"
 import { recordWorktree } from "../src/cleanup"
+import {
+  createHttpBoardStub,
+  HTTP_ADMIN_ACTOR,
+  HTTP_APP_ACTOR,
+  httpActor,
+} from "./helpers/http-board-stub"
+import { Runner } from "../src/runner"
+import { claudeAdapter } from "../src/harness/claude"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import {
   ADMIN,
   MACHINE,
   RUN,
   TEAM,
+  fixture,
   registerRunnerCleanup,
   replies,
   requestRun,
@@ -416,6 +427,570 @@ describe("board API volume and registry caching (ABR-16)", () => {
     } finally {
       await w.runner.stop()
       await loop
+    }
+  })
+
+  it("does not let an invalidated registry read overwrite newer slots or return stale data", async () => {
+    const w = await setup({ mode: "exit", slots: 2 })
+    const { team, board } = w.memory
+    const machineRoot = (await board.registryRoots()).find(
+      (r) => r.labels.kind === "machine"
+    )!
+    const origRegistryRoots = board.registryRoots.bind(board)
+    let firstReadStarted!: () => void
+    const firstStarted = new Promise<void>((r) => (firstReadStarted = r))
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((r) => (releaseFirst = r))
+    let pauseNext = false
+
+    vi.spyOn(board, "registryRoots").mockImplementation(async () => {
+      const snapshot = await origRegistryRoots()
+      if (pauseNext) {
+        pauseNext = false
+        firstReadStarted()
+        await firstGate
+      }
+      return snapshot
+    })
+
+    const loop = w.runner.start()
+    try {
+      // Wait for startup and live feed connection (initial 2 slots).
+      await until(async () =>
+        Boolean((await team.thread(machineRoot.id)).message.labels.seen)
+      )
+      await new Promise((r) => setTimeout(r, 80))
+      expect(w.runner.state().slots).toBe(2)
+
+      // Start a deferred refresh that captured the 2-slot snapshot at gen N.
+      pauseNext = true
+      const staleCaller = w.runner.refresh()
+      await firstStarted
+
+      // Change machine slots to 4 and wait for the live feed to invalidate gen N.
+      await team.label(machineRoot.id, { set: { slots: "4" } })
+      await new Promise((r) => setTimeout(r, 80))
+
+      // A newer refresh completes FIRST and resizes slots to 4.
+      const fresh = await w.runner.refresh()
+      expect(fresh.machine.slots).toBe(4)
+      expect(w.runner.state().slots).toBe(4)
+
+      // Now complete the older 2-slot read: it must NOT overwrite slots or
+      // hand the 2-slot snapshot back to its caller.
+      releaseFirst()
+      const staleResult = await staleCaller
+      expect(staleResult.machine.slots).toBe(4)
+      expect(w.runner.state().slots).toBe(4)
+    } finally {
+      releaseFirst()
+      await w.runner.stop()
+      await loop
+    }
+  })
+
+  it("re-reads policy after a slow area check before launching an immediate orchestrated run", async () => {
+    const w = await setup({ mode: "exit", slots: 2 })
+    const { team, board } = w.memory
+    const app = team.as(ADMIN)
+    await app.post("agent-board/projects", {
+      text: policyText({ dispatch: "direct" }),
+      labels: { kind: "policy" },
+    })
+
+    const origOpenTasks = board.openTasks.bind(board)
+    let areaEntered!: () => void
+    const entered = new Promise<void>((r) => (areaEntered = r))
+    let releaseArea!: () => void
+    const gate = new Promise<void>((r) => (releaseArea = r))
+    let pausedOnce = false
+    vi.spyOn(board, "openTasks").mockImplementation(async (channel) => {
+      const roots = await origOpenTasks(channel)
+      if (!pausedOnce && channel === "demo/work") {
+        pausedOnce = true
+        areaEntered()
+        await gate
+      }
+      return roots
+    })
+
+    const loop = w.runner.start()
+    try {
+      await new Promise((r) => setTimeout(r, 80))
+      await requestRun(w, "r_3333333333", w.taskId, "orchestrator")
+      await entered
+      // Flip policy from direct -> press while openTasks is paused.
+      await app.post("agent-board/projects", {
+        text: policyText({ dispatch: "press" }),
+        labels: { kind: "policy" },
+      })
+      releaseArea()
+      await until(async () =>
+        replies(await thread(w), "run-status").some(
+          (r) => r.labels.status === "refused"
+        )
+      )
+      const t = await thread(w)
+      expect(t.message.labels.run).toMatch(/^cancelled:/)
+      expect(replies(t, "session")).toHaveLength(0)
+    } finally {
+      releaseArea()
+      await w.runner.stop()
+      await loop
+    }
+  })
+
+  it("does not re-cache a review task when a handoff arrives while its thread read is in flight", async () => {
+    const w = await setup({
+      mode: "exit",
+      slots: 2,
+      runner: {
+        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
+      },
+    })
+    const { team, board } = w.memory
+    await team.as(ADMIN).post("agent-board/projects", {
+      text: policyText({
+        reviews: { enabled: true, reviewers: ["claude"], merge: true },
+      }),
+      labels: { kind: "policy" },
+    })
+    const { task: selfHandoff } = await team.tasks.create("demo/work", {
+      text: "Claude handoff task",
+      labels: { key: "DM-11", stage: "review", review: "agent" },
+    })
+    await team
+      .as("claude")
+      .reply(selfHandoff.id, { text: "Handoff", labels: { kind: "handoff" } })
+
+    const origThread = board.thread.bind(board)
+    let holdEntered!: () => void
+    const entered = new Promise<void>((r) => (holdEntered = r))
+    let releaseHold!: () => void
+    const gate = new Promise<void>((r) => (releaseHold = r))
+    let heldOnce = false
+    vi.spyOn(board, "thread").mockImplementation(async (id) => {
+      const snap = await origThread(id)
+      if (!heldOnce && id === selfHandoff.id) {
+        heldOnce = true
+        holdEntered()
+        await gate
+      }
+      return snap
+    })
+
+    const loop = w.runner.start()
+    try {
+      await entered
+      // Codex posts a new handoff while the stale claude-handoff snapshot is in flight.
+      await team
+        .as("codex")
+        .reply(selfHandoff.id, { text: "Revised", labels: { kind: "handoff" } })
+      await new Promise((r) => setTimeout(r, 80))
+      releaseHold()
+      // Next beat must re-read DM-11 and start the review (not skip it indefinitely).
+      await until(async () => {
+        w.runner.beat(false, true)
+        return replies(await thread(w, selfHandoff.id), "session").length === 1
+      }, 4_000)
+    } finally {
+      releaseHold()
+      await w.runner.stop()
+      await loop
+    }
+  })
+
+  it("reconciles skipped review tasks after the safety TTL even when feed activity is missed", async () => {
+    const clock = { ms: Date.parse("2026-12-21T12:00:00.000Z") }
+    const w = await setup({
+      mode: "exit",
+      slots: 2,
+      runner: {
+        now: () => new Date(clock.ms),
+        registryTtlMs: 15 * 60_000,
+        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
+      },
+    })
+    const { team, board } = w.memory
+    await team.as(ADMIN).post("agent-board/projects", {
+      text: policyText({
+        reviews: { enabled: true, reviewers: ["claude"], merge: true },
+      }),
+      labels: { kind: "policy" },
+    })
+    const { task: selfHandoff } = await team.tasks.create("demo/work", {
+      text: "Claude handoff task",
+      labels: { key: "DM-12", stage: "review", review: "agent" },
+    })
+    await team
+      .as("claude")
+      .reply(selfHandoff.id, { text: "Handoff", labels: { kind: "handoff" } })
+
+    const origFollow = board.follow.bind(board)
+    vi.spyOn(board, "follow").mockImplementation(
+      async function* (machine, after, signal, hooks) {
+        for await (const ev of origFollow(machine, after, signal, hooks)) {
+          // Simulate silently dropped activity event for DM-12.
+          if (ev.kind === "activity" && ev.threadId === selfHandoff.id) continue
+          yield ev
+        }
+      }
+    )
+
+    const stats = countBoardCalls(board)
+    const loop = w.runner.start()
+    try {
+      await new Promise((r) => setTimeout(r, 100))
+      stats.reset()
+
+      // Post codex handoff; its activity event is dropped by the mock feed.
+      await team
+        .as("codex")
+        .reply(selfHandoff.id, { text: "Missed", labels: { kind: "handoff" } })
+      await new Promise((r) => setTimeout(r, 80))
+
+      // Before the 15-minute reconciliation window elapses, the skip cache still skips DM-12.
+      clock.ms += 5 * 60_000
+      w.runner.beat(true)
+      await new Promise((r) => setTimeout(r, 100))
+      expect(stats.counts.thread ?? 0).toBe(0)
+
+      // Past 15 minutes, periodic reconciliation clears the skip cache and starts the review.
+      clock.ms += 11 * 60_000
+      w.runner.beat(true)
+      await until(
+        async () =>
+          replies(await thread(w, selfHandoff.id), "session").length === 1
+      )
+    } finally {
+      await w.runner.stop()
+      await loop
+    }
+  })
+})
+
+describe("HTTP-level board-API volume measurement (ABR-16)", () => {
+  it("measures @vercel/board HTTP requests for idle, active, finishing phases and pagination", async () => {
+    const realSetTimeout = globalThis.setTimeout
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    })
+    const dir = mkdtempSync(join(tmpdir(), "runner-http-vol-"))
+    let runner: Runner | undefined
+    let loop: Promise<void> | undefined
+    const advance = async (ms: number, stepMs = 5_000) => {
+      for (let done = 0; done < ms; done += stepMs) {
+        const dt = Math.min(stepMs, ms - done)
+        await vi.advanceTimersByTimeAsync(dt)
+      }
+    }
+    try {
+      const stub = createHttpBoardStub(() => Date.now())
+      stub.createRoot({
+        channel: "agent-board/projects",
+        text: "config",
+        labels: { kind: "config", admins: ADMIN, review: "agent" },
+      })
+      stub.createRoot({
+        channel: "agent-board/projects",
+        text: policyText({
+          reviews: { enabled: true, reviewers: ["claude"], merge: true },
+        }),
+        labels: { kind: "policy" },
+      })
+      stub.createRoot({
+        channel: "agent-board/projects",
+        text: "Demo notes",
+        labels: {
+          slug: "demo",
+          name: "Demo",
+          prefix: "DM",
+          repo: "example-org/demo",
+          accent: "#123456",
+          review: "agent",
+        },
+      })
+      stub.createRoot({
+        channel: "agent-board/projects",
+        text: MACHINE,
+        labels: { kind: "machine", machine: MACHINE, slots: "2" },
+      })
+      // 5 review-stage tasks already handled by claude (ineligible until new handoff).
+      for (let i = 0; i < 5; i++) {
+        const r = stub.createRoot({
+          channel: "demo/work",
+          text: `Review task ${i}`,
+          labels: { key: `DM-${10 + i}`, stage: "review", review: "agent" },
+          task: { state: "ready" },
+        })
+        stub.addReply(r.id, {
+          text: "Handoff",
+          labels: { kind: "handoff" },
+          actor: httpActor(HTTP_ADMIN_ACTOR, "claude"),
+        })
+      }
+      const task = stub.createRoot({
+        channel: "demo/work",
+        text: "Make demo work",
+        labels: { key: "DM-7", priority: "P1" },
+        task: { state: "ready" },
+      })
+      // 5 ledger entries for worktrees.
+      const clone = join(dir, "repos", "demo")
+      for (let i = 0; i < 5; i++) {
+        recordWorktree(join(dir, "logs"), {
+          path: join(`${clone}.wt`, "claude", `dm-${10 + i}`),
+          clone,
+          branch: `dm-${10 + i}`,
+          harness: "claude",
+          taskId: task.id,
+        })
+      }
+
+      const board = new RunnerBoard(stub.team, {
+        profile: `runner-${MACHINE}`,
+        claims: sdkClaims(stub.team),
+      })
+      const real = claudeAdapter()
+      const adapter = {
+        ...real,
+        command: (
+          paths: Parameters<typeof real.command>[0],
+          resume?: string
+        ) => ({
+          command: process.execPath,
+          args: [
+            fixture("fake-claude.mjs"),
+            ...real.command(paths, resume).args,
+          ],
+        }),
+      }
+      const usageStore = {
+        get: async () => null,
+        put: async () => {},
+      }
+      runner = new Runner({
+        board,
+        machine: MACHINE,
+        adapters: [adapter],
+        harnesses: ["claude"],
+        appPrincipal:
+          HTTP_APP_ACTOR.principal.type === "project"
+            ? `vercel:project:${HTTP_APP_ACTOR.principal.projectId}:${HTTP_APP_ACTOR.principal.environment}`
+            : "",
+        team: TEAM,
+        acceptOwnUser: false,
+        logDir: join(dir, "logs"),
+        reposDir: join(dir, "repos"),
+        leaseSeconds: 3600,
+        renewMs: 15 * 60_000,
+        minRenewMs: 20,
+        idleMs: 30 * 60_000,
+        killGraceMs: 500,
+        prepareWorktree: async (plan) =>
+          void mkdirSync(plan.path, { recursive: true }),
+        env: {
+          PATH: process.env.PATH ?? "",
+          FAKE_MODE: "gate",
+          FAKE_STREAM: fixture("claude-stream.jsonl"),
+          FAKE_GATE: join(dir, "gate"),
+          FAKE_PROMPT_OUT: join(dir, "prompt.json"),
+          FAKE_ENV_OUT: join(dir, "env.json"),
+        },
+        retryMs: 50,
+        usageStore,
+        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
+      })
+
+      loop = runner.start()
+      await advance(5_000, 1_000)
+
+      // 1) Idle steady state: 30-minute window (includes 6 heartbeats, 2 TTL refreshes + reconciles, quiet feed).
+      stub.resetRequests()
+      await advance(30 * 60_000, 5_000)
+      const idleTotal = stub.requests.length
+      const idleRate = idleTotal / 30
+      const idleRoutes = stub.byRoute()
+
+      // 1b) Idle with background unrelated board writes (10 replies in 5 minutes).
+      stub.resetRequests()
+      const unrelated = stub.createRoot({
+        channel: "demo/work",
+        text: "Unrelated thread",
+        labels: { key: "DM-50" },
+        task: { state: "ready" },
+      })
+      for (let i = 0; i < 10; i++) {
+        await advance(25_000, 5_000)
+        stub.addReply(unrelated.id, {
+          text: `Background comment ${i}`,
+          actor: HTTP_ADMIN_ACTOR,
+        })
+      }
+      await advance(50_000, 5_000)
+      const idleWritesTotal = stub.requests.length
+      const idleWritesRate = idleWritesTotal / 5
+      const idleWritesRoutes = stub.byRoute()
+
+      // 2) Active steady state: launch 1 run, confirm it is running, then measure a 15-minute window.
+      stub.resetRequests()
+      stub.setLabels(task.id, {
+        set: { run: `requested:${MACHINE}/claude:${RUN}` },
+        actor: HTTP_APP_ACTOR,
+      })
+      stub.addReply(task.id, {
+        text: "Implement DM-7",
+        labels: {
+          kind: "run",
+          run: RUN,
+          machine: MACHINE,
+          harness: "claude",
+          mode: "implement",
+        },
+        actor: httpActor(HTTP_APP_ACTOR, ADMIN),
+      })
+      await advance(10_000, 500)
+      expect(runner.state().running).toContain(RUN)
+      const launchCount = stub.requests.length
+      const launchRoutes = stub.byRoute()
+
+      stub.resetRequests()
+      await advance(15 * 60_000, 5_000)
+      expect(runner.state().running).toContain(RUN)
+      const activeTotal = stub.requests.length
+      const activeRate = activeTotal / 15
+      const activeRoutes = stub.byRoute()
+
+      // 3) Finishing phase: finish the run and measure a 1-minute elapsed window.
+      stub.resetRequests()
+      writeFileSync(join(dir, "gate"), "exit")
+      // Let the child fake-claude process observe the gate file and exit.
+      const exitDeadline = performance.now() + 2_000
+      while (
+        runner.state().running.length > 0 &&
+        performance.now() < exitDeadline
+      ) {
+        await new Promise((r) => realSetTimeout(r, 20))
+        await vi.advanceTimersByTimeAsync(200)
+      }
+      expect(runner.state().running).toHaveLength(0)
+      await runner.idle()
+      // Complete the 1-minute finishing window (including post-finish feed polling & heartbeat).
+      await advance(58_000, 2_000)
+      const finishTotal = stub.requests.length
+      const finishRoutes = stub.byRoute()
+
+      // 4) Pagination checks against real 100-item API page caps.
+      const bigThread = stub.createRoot({
+        channel: "demo/work",
+        text: "Long thread",
+        labels: { key: "DM-99" },
+        task: { state: "ready" },
+        extraReplies: 120,
+      })
+      stub.resetRequests()
+      const readThread = await board.thread(bigThread.id)
+      const threadPageReqs = stub.requests.length
+      const threadPageRoutes = stub.byRoute()
+      expect(readThread.replies).toHaveLength(120)
+      expect(threadPageReqs).toBeGreaterThanOrEqual(2)
+
+      // >100 roots in a channel and >100 open tasks.
+      for (let i = 0; i < 105; i++) {
+        stub.createRoot({
+          channel: "pager/roots",
+          text: `Root ${i}`,
+        })
+        stub.createRoot({
+          channel: "pager/tasks",
+          text: `Task ${i}`,
+          labels: { key: `PG-${i}` },
+          task: { state: "ready" },
+        })
+      }
+      stub.resetRequests()
+      const pagedRoots = await board.channelRoots("pager/roots")
+      const rootsPageReqs = stub.requests.length
+      expect(pagedRoots).toHaveLength(105)
+      expect(rootsPageReqs).toBeGreaterThanOrEqual(2)
+
+      stub.resetRequests()
+      const pagedTasks = await board.openTasks("pager/tasks")
+      const tasksPageReqs = stub.requests.length
+      expect(pagedTasks).toHaveLength(105)
+      expect(tasksPageReqs).toBeGreaterThanOrEqual(2)
+
+      // Combined steady-state rate: 1 idle runner + 1 runner with 1 active run.
+      const combinedRate = idleRate + activeRate
+
+      console.info(
+        JSON.stringify(
+          {
+            idle30m: {
+              total: idleTotal,
+              windowMin: 30,
+              perMin: Number(idleRate.toFixed(2)),
+              routes: idleRoutes,
+            },
+            idleWith10Writes5m: {
+              total: idleWritesTotal,
+              windowMin: 5,
+              perMin: Number(idleWritesRate.toFixed(2)),
+              routes: idleWritesRoutes,
+            },
+            launchBurst10s: {
+              total: launchCount,
+              windowSec: 10,
+              routes: launchRoutes,
+            },
+            active15m: {
+              total: activeTotal,
+              windowMin: 15,
+              perMin: Number(activeRate.toFixed(2)),
+              routes: activeRoutes,
+            },
+            finishing1m: {
+              total: finishTotal,
+              windowMin: 1,
+              perMin: finishTotal,
+              routes: finishRoutes,
+            },
+            combinedSteadyStatePerMin: Number(combinedRate.toFixed(2)),
+            limitPerMin: 600,
+            pagination: {
+              thread120Replies: {
+                httpRequests: threadPageReqs,
+                routes: threadPageRoutes,
+              },
+              channelRoots105: { httpRequests: rootsPageReqs },
+              openTasks105: { httpRequests: tasksPageReqs },
+            },
+          },
+          null,
+          2
+        )
+      )
+
+      // Assert well under the 600 req/min limit across every phase.
+      expect(idleRate).toBeLessThan(15)
+      expect(idleWritesRate).toBeLessThan(20)
+      expect(activeRate).toBeLessThan(20)
+      expect(finishTotal).toBeLessThan(60)
+      expect(combinedRate).toBeLessThan(30)
+    } finally {
+      if (runner) {
+        await runner.stop("test over")
+        await advance(1_000, 200)
+      }
+      if (loop) await loop
+      vi.useRealTimers()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
