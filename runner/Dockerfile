@@ -27,7 +27,7 @@ ARG CODEX_VERSION=0.179.0
 ARG GROK_VERSION=1.0.116
 ARG AGENT_BROWSER_VERSION=0.45.1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git gh ca-certificates curl chromium bubblewrap python3 jq ripgrep unzip tini \
+      git gh ca-certificates curl chromium bubblewrap python3 python-is-python3 jq ripgrep unzip tini \
  && rm -rf /var/lib/apt/lists/* && useradd -m -s /bin/bash agent \
  && npm install -g "pnpm@${PNPM_VERSION}" "vercel@${VERCEL_VERSION}" \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
