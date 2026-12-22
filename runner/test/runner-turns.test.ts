@@ -3,6 +3,7 @@ import {
   profileText,
 } from "@ab-runner/protocol/runs/profiles"
 import { policyText } from "@ab-runner/protocol/runs/policy"
+import { reviewRefusal } from "@ab-runner/protocol/runs/request"
 import { startChat } from "./helpers/chat"
 import { parseSessionEvent } from "@ab-runner/protocol/runs/session-events"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -256,6 +257,98 @@ it("resumes a chat on a second turn with no task to renew", async () => {
 })
 
 it.each([
+  {
+    stage: "implement",
+    review: "agent",
+    author: "external",
+    reviewers: ["claude"],
+    reason: "The task must be at stage=review (current stage: implement).",
+  },
+  {
+    stage: "review",
+    review: "human",
+    author: "external",
+    reviewers: ["claude"],
+    reason: "The task must have agent review (current policy: human).",
+  },
+  {
+    stage: "review",
+    review: "agent",
+    author: null,
+    reviewers: ["claude"],
+    reason:
+      "The task has no kind=handoff reply naming its last implementer. Ask the implementer to post a handoff.",
+  },
+  {
+    stage: "review",
+    review: "agent",
+    author: "claude",
+    reviewers: ["claude"],
+    reason: "claude is the last implementer and cannot review its own work.",
+  },
+  {
+    stage: "review",
+    review: "agent",
+    author: "external",
+    reviewers: ["codex"],
+    reason: "claude is not in the configured reviewers list.",
+  },
+] as const)("refuses a review before claiming: $reason", async (example) => {
+  const w = await setup({
+    mode: "exit",
+    taskLabels: { stage: example.stage, review: example.review },
+  })
+  const { team, board } = w.memory
+  await team.as(ADMIN).post("agent-board/projects", {
+    text: policyText({
+      reviews: {
+        enabled: false,
+        reviewers: [...example.reviewers],
+        merge: true,
+      },
+    }),
+    labels: { kind: "policy" },
+  })
+  if (example.author)
+    await team.as(example.author).reply(w.taskId, {
+      text: "Ready for review.",
+      labels: { kind: "handoff" },
+    })
+  // A summary from an external implementer does not establish independence.
+  await team.as("external").reply(w.taskId, {
+    text: "Ready for review.",
+    labels: { kind: "summary" },
+  })
+  const claim = vi.spyOn(board.claims, "claim")
+  await w.runner.handle(await requestRun(w, RUN, w.taskId, ADMIN, "review"))
+  await w.runner.idle()
+  const t = await thread(w)
+  expect(claim).not.toHaveBeenCalled()
+  expect(t.message.task?.state).toBe("ready")
+  expect(t.message.labels.run).toBe(`cancelled:${MACHINE}/claude:${RUN}`)
+  expect(replies(t, "run-status")).toMatchObject([
+    { labels: { status: "refused" }, text: `Not started: ${example.reason}` },
+  ])
+})
+
+it("explains an unattributed handoff", () => {
+  expect(
+    reviewRefusal(
+      {
+        key: "DM-7",
+        nativeState: "ready",
+        stage: "review",
+        reviewPolicy: "agent",
+        labels: {},
+        latestHandoff: { author: null },
+      },
+      "claude",
+      ["claude"]
+    )
+  ).toBe("The latest handoff has no identifiable author.")
+})
+
+it.each([
   "gh is missing or cannot run on the agent user's PATH.",
   "gh is installed but could not authenticate to github.com.",
 ])("refuses a review before claiming when %s", async (message) => {
@@ -305,7 +398,7 @@ it.each(["approve", "changes"] as const)(
       },
     })
     const { board, team } = w.memory
-    await team.as("codex").reply(w.taskId, {
+    await team.as("external").reply(w.taskId, {
       text: "Ready for review.",
       labels: { kind: "handoff" },
     })

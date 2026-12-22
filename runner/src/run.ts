@@ -18,7 +18,7 @@ import { createInterface } from "node:readline"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { supported } from "@ab-runner/protocol/runs/models"
-import { canReview } from "@ab-runner/protocol/runs/request"
+import { reviewRefusal } from "@ab-runner/protocol/runs/request"
 import { buildHandoffJson } from "@ab-runner/protocol/handoff"
 import type { Task } from "@ab-runner/protocol/tasks"
 import {
@@ -480,17 +480,17 @@ export class Run {
     }
     // 2. The prompt, from the task as it is before the claim.
     const task = this.input.chat ? null : taskFromThread(thread, project!)
-    if (
-      request.mode === "review" &&
-      (!task ||
-        !canReview(
-          task,
-          request.harness,
-          this.input.reviews?.reviewers ?? []
-        ) ||
-        (this.input.automatic && !this.input.reviews?.enabled))
-    )
-      return this.refuse("Not started: this reviewer is no longer eligible.")
+    if (request.mode === "review") {
+      if (!task) return this.refuse("Not started: review requires a task.")
+      const reason = reviewRefusal(
+        task,
+        request.harness,
+        this.input.reviews?.reviewers ?? []
+      )
+      if (reason) return this.refuse(`Not started: ${reason}`)
+      if (this.input.automatic && !this.input.reviews?.enabled)
+        return this.refuse("Not started: automatic review is disabled.")
+    }
     if (task) {
       const handoff = buildHandoffJson(task, {
         team: this.deps.team,

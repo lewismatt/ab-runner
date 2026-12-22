@@ -203,6 +203,13 @@ Defined in `@ab-runner/protocol/runs/records` and
   other than `queued`, and — if it is at `stage=review` — has `review=agent`
   (`runRefusal`). Tasks outside `stage=review` (for example, implementation
   tasks) are eligible regardless of `reviewPolicy`.
+- **Review eligibility (`reviewRefusal`, `canReview`):** before claiming a
+  review run, the runner checks the full thread for `stage=review`, effective
+  `review=agent`, a latest `kind=handoff` reply with an identifiable author
+  different from the requested harness, and that harness in the configured
+  reviewers list. The handoff can come from implementation outside a run.
+  A refusal reports the failed condition in the `refused` status reply text.
+  Automatic review also requires `policy.reviews.enabled`.
 - **Request reply (`kind=run`):** setting the task root `run` label alone
   **never** starts a run. The control plane must also post a reply on the task
   (or chat) thread with labels from `runRequestReply(request)`:
