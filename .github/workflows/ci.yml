@@ -44,7 +44,7 @@ jobs:
           docker run --rm --entrypoint sh ab-runner:ci -c '
             claude --version && codex --version && grok --version &&
             agy --version && gh --version && vercel --version &&
-            agent-browser --version && bwrap --version && git --version && python --version && jq --version && rg --version
+            agent-browser --version && bwrap --version && git --version && python --version && jq --version && rg --version'
           # Usage reads need agy 1.5.22 or later (agy usage --json); the
           # image installs it unpinned, so fail loudly if it is older.
           agy_version=$(docker run --rm --entrypoint agy ab-runner:ci --version)
