@@ -250,9 +250,10 @@ from the board.
 
 ## How a run goes
 
-1. An admin presses Run. The board app writes a run request on the task's
-   thread, as its production deployment, naming the machine, endpoint, harness,
-   model and effort.
+1. An admin presses Run. The board app sets the task's `run` label to
+   `requested:<machine>/<harness>:<run id>` first, then writes a run request
+   on the task's thread, as its production deployment, naming the machine,
+   endpoint, harness, model and effort.
 2. The runner follows the board's event feed without a server-side label filter
    (long-polling and filtering events in memory) and keeps a single-flight
    cached registry while the feed is live. Registry root changes (excluding
@@ -263,10 +264,14 @@ from the board.
    an admin and that the endpoint has a free slot and offers that model.
    Before claiming and launching any review, orchestrated, or profile run
    (whether starting immediately or after waiting), it always reads a fresh
-   registry so policy and profile changes take effect. A request whose task
-   `run` label is missing or malformed is answered `refused` with the label to
-   set, never ignored; a label naming another run drops quietly. Review
-   refusals name the specific failed condition.
+   registry so policy and profile changes take effect. If an unhandled
+   request's task `run` label is missing, malformed or names another run,
+   the runner posts `refused` on the thread with the expected label and the
+   dispatch order. A reply sent before its label can cause this refusal.
+   If the label is written late after a refusal, conditionally cancel that
+   request before retrying with a fresh run id. On startup the runner also
+   cancels requested or queued labels for runs it finds already refused.
+   Review refusals name the specific failed condition.
 4. For automatic reviews, the runner skips ineligible tasks it already checked
    while the feed is live. Thread activity, registry changes, run finishes,
    feed reconnects, and periodic 15-minute reconciliation clear the skip cache

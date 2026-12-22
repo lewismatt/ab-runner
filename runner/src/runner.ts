@@ -44,7 +44,13 @@ import {
 import type { SessionLog } from "./log"
 import { readRegistry, projectFor, type RunnerRegistry } from "./registry"
 import { evaluateRequest, VERCEL_PERSON, type Trust } from "./requests"
-import { type Control, Run, type RunDeps, type RunOutcome } from "./run"
+import {
+  type Control,
+  refuseUnmatchedLabel,
+  Run,
+  type RunDeps,
+  type RunOutcome,
+} from "./run"
 import { Slots } from "./slots"
 import {
   boardUsageSink,
@@ -587,8 +593,16 @@ export class Runner {
         requestedLabel(item.request)
       ))
     ) {
-      const message = await board.threadRoot(item.taskId)
-      if (message.labels.run !== queued) {
+      const thread = await board.thread(item.taskId)
+      const current = thread.message.labels.run
+      if (current === requestedLabel(item.request)) {
+        // The requested label arrived between the conditional write and the
+        // read. Check the area again before moving it to queued.
+        this.held.set(run, { item, channel, area, behind: null })
+        return true
+      }
+      if (current !== queued) {
+        await refuseUnmatchedLabel(board, thread, item.request)
         this.held.delete(run)
         this.log(
           `run ${run} on ${item.taskId} isn't requested any more: dropped`
@@ -704,6 +718,14 @@ export class Runner {
         // A request held after a failed look may still be `requested`.
         const label = task?.labels.run
         if (!task || (label !== queued && label !== requested)) {
+          // A request held after a failed area read may never have had its
+          // requested label set. Answer it if the mismatch still stands.
+          if (task && h.behind === null) {
+            const thread = await board.thread(taskId)
+            const current = thread.message.labels.run
+            if (current === requested || current === queued) continue
+            await refuseUnmatchedLabel(board, thread, h.item.request)
+          }
           this.held.delete(run)
           // A task closed while its run waited keeps no live-looking label.
           if (!task)
@@ -1376,6 +1398,31 @@ export class Runner {
             })
         )
           continue
+        // A dispatch refused before its label was set can leave a late
+        // requested label. Do not requeue an already refused request.
+        if (
+          replies.some(
+            (r) =>
+              !r.deleted &&
+              r.labels?.kind === "run-status" &&
+              r.labels.run === label.run &&
+              r.labels.status === "refused"
+          )
+        ) {
+          await this.options.board
+            .labelIf(
+              task.id,
+              "run",
+              task.labels.run.replace(/^(requested|queued):/, "cancelled:"),
+              task.labels.run
+            )
+            .catch((error) =>
+              this.log(
+                `cancelling refused run ${label.run} failed: ${String(error)}`
+              )
+            )
+          continue
+        }
         const request = replies.findLast(
           (r) =>
             r.labels?.kind === "run" && r.labels.run === label.run && !r.deleted

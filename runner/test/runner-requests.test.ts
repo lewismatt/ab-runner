@@ -75,7 +75,7 @@ describe("which requests run, and when", () => {
     expect(replies(await thread(w), "session")).toHaveLength(1)
   })
 
-  it("drops a request whose label has moved on (a newer request, or a cancel)", async () => {
+  it("drops a request whose label says it was cancelled", async () => {
     const w = await setup({ mode: "exit" })
     const request = await requestRun(w)
     await w.memory.team.label(w.taskId, {
@@ -86,6 +86,24 @@ describe("which requests run, and when", () => {
     const t = await thread(w)
     expect(replies(t, "run-status")).toEqual([])
     expect(t.message.task?.state).toBe("ready")
+  })
+
+  it("does not refuse an already started request replayed after its label moved on", async () => {
+    const w = await setup({ mode: "exit" })
+    const request = await requestRun(w)
+    await w.runner.handle(request)
+    await w.runner.idle()
+    const statuses = replies(await thread(w), "run-status")
+    await w.runner.stop()
+    const next = `requested:${MACHINE}/${w.harness}:r_1111111111`
+    await w.memory.team.label(w.taskId, { set: { run: next } })
+    w.runner = w.newRunner()
+    await w.runner.handle(request)
+    await w.runner.idle()
+    const t = await thread(w)
+    expect(t.message.labels.run).toBe(next)
+    expect(replies(t, "run-status")).toEqual(statuses)
+    expect(replies(t, "session")).toHaveLength(1)
   })
 
   it("starts one only when a slot is free", async () => {
@@ -300,6 +318,80 @@ describe("which requests run, and when", () => {
         await following
       }
     })
+
+    it.each([false, true])(
+      "answers reply-before-label dispatch with a previous run label (busy area: %s)",
+      async (busy) => {
+        const previous = `finished:${MACHINE}/claude:r_1111111111`
+        const w = await setup({
+          mode: "exit",
+          taskLabels: { area: "ui", run: previous },
+        })
+        if (busy) {
+          const { task } = await w.memory.team.tasks.create("demo/work", {
+            text: "Other work",
+            labels: { key: "DM-8", area: "ui" },
+          })
+          await w.memory.board.claims.claim(task.id, "codex", 3600)
+        }
+        await w.memory.team.as(ADMIN).post("agent-board/projects", {
+          text: policyText({ dispatch: "direct-home" }),
+          labels: { kind: "policy" },
+        })
+        // The feed delivers the reply while the previous run's label is still set.
+        const following = w.runner.start()
+        try {
+          await new Promise((r) => setTimeout(r, 100))
+          const request = await w.memory.team
+            .as("orchestrator")
+            .reply(w.taskId, {
+              text: "Run requested",
+              labels: {
+                kind: "run",
+                run: RUN,
+                machine: MACHINE,
+                harness: w.harness,
+                mode: "implement",
+              },
+            })
+          await until(
+            async () => replies(await thread(w), "run-status").length > 0
+          )
+          await w.runner.idle()
+          const t = await thread(w)
+          const [status, ...more] = replies(t, "run-status")
+          expect(more).toEqual([])
+          expect(status.labels).toMatchObject({ status: "refused", run: RUN })
+          expect(status.text).toContain(
+            "reply may have arrived before the label was set"
+          )
+          expect(t.message.labels.run).toBe(previous)
+          expect(t.message.task?.state).toBe("ready")
+          // The label written late and replayed reply cannot silently revive the refused run.
+          await w.memory.team.label(w.taskId, {
+            set: { run: `requested:${MACHINE}/${w.harness}:${RUN}` },
+          })
+          expect(await w.runner.handle(request)).toBe("ignored")
+          await w.runner.idle()
+          expect(replies(await thread(w), "run-status")).toHaveLength(1)
+          expect(replies(await thread(w), "session")).toEqual([])
+          expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+        } finally {
+          await w.runner.stop()
+          await following
+        }
+        // Recovery also honours the refusal instead of queueing the late label.
+        w.runner = w.newRunner()
+        await w.runner.recover()
+        await w.runner.idle()
+        const recovered = await thread(w)
+        expect(recovered.message.labels.run).toBe(
+          `cancelled:${MACHINE}/${w.harness}:${RUN}`
+        )
+        expect(replies(recovered, "run-status")).toHaveLength(1)
+        expect(replies(recovered, "session")).toEqual([])
+      }
+    )
 
     it("answers a request whose run label has a slash for the colon, never silence", async () => {
       const w = await setup({ mode: "exit" })

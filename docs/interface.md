@@ -210,9 +210,19 @@ Defined in `@ab-runner/protocol/runs/records` and
   reviewers list. The handoff can come from implementation outside a run.
   A refusal reports the failed condition in the `refused` status reply text.
   Automatic review also requires `policy.reviews.enabled`.
-- **Request reply (`kind=run`):** setting the task root `run` label alone
-  **never** starts a run. The control plane must also post a reply on the task
-  (or chat) thread with labels from `runRequestReply(request)`:
+- **Request reply (`kind=run`):** dispatch is label-first. Set the task root
+  `run` label to `requestedLabel(request)`, wait for that write to succeed,
+  then post a reply on the task (or chat) thread with labels from
+  `runRequestReply(request)`. The label alone **never** starts a run. If the
+  runner sees an unhandled reply while the label is missing, malformed or
+  names another run, it posts `status=refused` describing the mismatch and
+  required write order. This includes requests reaching a busy area before
+  their label. A refusal leaves the other run's label intact. If the control
+  plane writes the refused request's label late, it must conditionally cancel
+  that exact `requested` label and use a fresh run id for a retry. On startup
+  the runner reconciles `requested` and `queued` labels with existing refused
+  statuses, cancelling those requests conditionally. A replay of a run
+  already started or refused does not receive a second refusal.
   - `kind=run`
   - `run=<run id>`
   - `machine=<machine name>`
