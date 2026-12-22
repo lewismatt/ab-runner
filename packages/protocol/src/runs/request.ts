@@ -68,20 +68,35 @@ export function runRefusal(task: RunnableTask): string | null {
   return null
 }
 
+/** Why the requested reviewer is ineligible, or null if they can review. */
+export function reviewRefusal(
+  task: RunnableTask,
+  harness: string,
+  reviewers: readonly string[]
+): string | null {
+  // Card summaries may omit the handoff: check authors only on the full thread.
+  if (task.stage !== "review")
+    return `The task must be at stage=review (current stage: ${task.stage ?? "unset"}).`
+  if (task.reviewPolicy !== "agent")
+    return `The task must have agent review (current policy: ${task.reviewPolicy ?? "unset"}).`
+  if (!task.latestHandoff)
+    return "The task has no kind=handoff reply naming its last implementer. Ask the implementer to post a handoff."
+  const author = task.latestHandoff?.author
+  if (implementerName(author) === null)
+    return "The latest handoff has no identifiable author."
+  if (isLastImplementer(author, harness))
+    return `${harness} is the last implementer and cannot review its own work.`
+  if (!reviewers.includes(harness))
+    return `${harness} is not in the configured reviewers list.`
+  return null
+}
+
 export function canReview(
   task: RunnableTask,
   harness: string,
   reviewers: readonly string[]
 ) {
-  // Card summaries may omit the handoff: check authors only on the full thread.
-  const author = task.latestHandoff?.author
-  return (
-    task.stage === "review" &&
-    task.reviewPolicy === "agent" &&
-    implementerName(author) !== null &&
-    !isLastImplementer(author, harness) &&
-    reviewers.includes(harness)
-  )
+  return reviewRefusal(task, harness, reviewers) === null
 }
 
 export function harnessesFor(machine: Pick<Machine, "harnesses">): string[] {

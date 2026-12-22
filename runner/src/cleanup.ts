@@ -182,8 +182,6 @@ export type SweepOptions = {
   reposDir: string
   /** Tasks a run in this process is live on: their worktrees are never touched. */
   liveTasks: () => ReadonlySet<string>
-  /** When given, check only ledger entries for these tasks (ABR-16). */
-  taskIds?: ReadonlySet<string>
   exec?: Exec
   signal?: AbortSignal
   log?: (line: string) => void
@@ -212,10 +210,9 @@ export async function sweepWorktrees(
 
   for (const entry of readLedger(options.logDir, options.reposDir)) {
     if (options.signal?.aborted) break
-    if (options.taskIds && !options.taskIds.has(entry.taskId)) continue
     if (options.liveTasks().has(entry.taskId)) continue
     try {
-      const message = await options.board.threadRoot(entry.taskId)
+      const { message, replies } = await options.board.thread(entry.taskId)
       if (!DONE_STATES.includes(message.task?.state ?? "")) continue
       const label = parseRunLabel(message.labels?.run)
       if (
@@ -247,7 +244,6 @@ export async function sweepWorktrees(
       if (reason) {
         result.kept.push({ path: entry.path, reason: reason.kind })
         if (entry.kept !== reason.kind) {
-          const { replies } = await options.board.thread(entry.taskId)
           const already = replies.some(
             (r) =>
               !r.deleted &&

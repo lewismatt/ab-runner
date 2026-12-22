@@ -13,4 +13,8 @@ import { parseRunLabel } from "@ab-runner/protocol/runs/records"
 import { buildHandoffJson } from "@ab-runner/protocol/handoff"
 ```
 
+See [docs/interface.md](../../docs/interface.md) for the full control-plane
+contract, record ownership, trust rules, compatibility guidelines, and a worked
+minimal example.
+
 Licensed under Apache-2.0.
