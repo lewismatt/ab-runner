@@ -119,7 +119,7 @@ export function checkCommand(harness: string, dir = RUNNER_DIR): string {
     ? dir
     : `'${dir.replaceAll("'", `'\\''`)}'`
   const only = SAFE_NAME.test(harness) ? ` --harnesses ${harness}` : ""
-  return `pnpm --dir ${path} start --check${only}`
+  return `pnpm --config.verify-deps-before-run=false --dir ${path} start --check${only}`
 }
 
 /** The run's facts: who, where, which branch and ports, and what the runner does. */

@@ -18,11 +18,12 @@ import { createInterface } from "node:readline"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { supported } from "@ab-runner/protocol/runs/models"
-import { canReview } from "@ab-runner/protocol/runs/request"
+import { reviewRefusal } from "@ab-runner/protocol/runs/request"
 import { buildHandoffJson } from "@ab-runner/protocol/handoff"
 import type { Task } from "@ab-runner/protocol/tasks"
 import {
   formatRunLabel,
+  parseRunLabel,
   runStatusLabels,
   sessionLabels,
   type RunRequest,
@@ -40,6 +41,7 @@ import {
   isBoardError,
   type MessageView,
   type RunnerBoard,
+  type ThreadRead,
 } from "./board"
 import type { HarnessAdapter, TurnEnd } from "./harness/types"
 import { dockerEnvironment } from "./docker"
@@ -190,6 +192,8 @@ export type RunInput = {
   project: RegistryProject | null
   profile?: AgentProfile
   dispatch?: DispatchMode
+  /** Thread already read at launch, avoiding a back-to-back duplicate read (ABR-16). */
+  initialThread?: ThreadRead
 }
 
 /** How a run came out: not started (and why), or the session it recorded. */
@@ -421,15 +425,35 @@ export class Run {
     return { started: false, reason }
   }
 
+  /** Says why a request can't start. The `run` label stays: it names no run of ours. */
+  private async unstartable(reason: string): Promise<RunOutcome> {
+    await this.status("refused", reason)
+    return { started: false, reason }
+  }
+
   /** Runs it. Resolves when the run has ended and the board says so. */
   async execute(): Promise<RunOutcome> {
     const { board, machine } = this.deps
     const { taskId, request, project } = this.input
 
     // 1. The request still stands: the label names this run, and no runner started it yet.
-    const thread = await board.thread(taskId)
-    if (thread.message.labels?.run !== this.runLabel)
+    const thread = this.input.initialThread ?? (await board.thread(taskId))
+    const current = thread.message.labels?.run
+    if (current !== this.runLabel) {
+      // A label naming some run (a newer request, a cancel) is that run's to
+      // speak for. A missing or malformed one, such as a slash where the colon
+      // goes, names no run: say why this request can't start rather than
+      // leave its author waiting on silence.
+      if (!parseRunLabel(current))
+        return this.unstartable(
+          `Not started: ${
+            current
+              ? `the task's run label \`${current.slice(0, 80)}\` isn't a run label`
+              : "the task has no run label"
+          }. Set it to \`${this.runLabel}\` (\`<state>:<machine>/<harness>:<run id>\`), then post the request.`
+        )
       return { started: false, reason: "the run label has moved on" }
+    }
     const statuses = thread.replies.filter(
       (r) => r.labels?.kind === "run-status" && r.labels.run === this.id
     )
@@ -475,22 +499,25 @@ export class Run {
       const models = await adapter.models?.().catch(() => undefined)
       if (!supported(models, request.choice))
         return this.refuse(
-          "Not started: model or effort unavailable. Reopen the run dialog."
+          choiceRefusal(adapter.name, request.choice, {
+            discovered: Boolean(adapter.models),
+            models: Boolean(models),
+          })
         )
     }
     // 2. The prompt, from the task as it is before the claim.
     const task = this.input.chat ? null : taskFromThread(thread, project!)
-    if (
-      request.mode === "review" &&
-      (!task ||
-        !canReview(
-          task,
-          request.harness,
-          this.input.reviews?.reviewers ?? []
-        ) ||
-        (this.input.automatic && !this.input.reviews?.enabled))
-    )
-      return this.refuse("Not started: this reviewer is no longer eligible.")
+    if (request.mode === "review") {
+      if (!task) return this.refuse("Not started: review requires a task.")
+      const reason = reviewRefusal(
+        task,
+        request.harness,
+        this.input.reviews?.reviewers ?? []
+      )
+      if (reason) return this.refuse(`Not started: ${reason}`)
+      if (this.input.automatic && !this.input.reviews?.enabled)
+        return this.refuse("Not started: automatic review is disabled.")
+    }
     if (task) {
       const handoff = buildHandoffJson(task, {
         team: this.deps.team,
@@ -1020,9 +1047,12 @@ export class Run {
    * or handed off (a `kind=handoff` or `kind=review` reply as the harness)
    * and let it go? A cancel isn't the agent's: only an owner or admin cancels.
    */
-  private async agentSettled(): Promise<boolean> {
-    if (this.input.chat) return false
-    if (this.settledByAgent) return true
+  private async readSettlement(): Promise<{
+    settled: boolean
+    taskState: string | undefined
+  }> {
+    if (this.input.chat) return { settled: false, taskState: undefined }
+    if (this.settledByAgent) return { settled: true, taskState: undefined }
     const { message, replies } = await this.deps.board.thread(this.input.taskId)
     const state = message.task?.state
     const since = new Date(this.startedAt).toISOString()
@@ -1037,7 +1067,11 @@ export class Run {
       state === "blocked" ||
       state === "failed" ||
       (state !== "claimed" && state !== "canceled" && handedOff)
-    return this.settledByAgent
+    return { settled: this.settledByAgent, taskState: state }
+  }
+
+  private async agentSettled(): Promise<boolean> {
+    return (await this.readSettlement()).settled
   }
 
   /** Sets the next heartbeat, timed by the lease the board last granted (AB-91). */
@@ -1198,14 +1232,12 @@ export class Run {
     // A claim still held when the CLI exits is released (§14.3 step 7), unless the agent settled it.
     // If the board can't be read, the claim is left to lapse within its lease.
     let releasedByRunner = false
-    const settled = this.input.chat
-      ? true
-      : await this.attempt("reading the task", () => this.agentSettled())
+    const settlement = this.input.chat
+      ? { settled: true, taskState: undefined }
+      : await this.attempt("reading the task", () => this.readSettlement())
+    const settled = settlement?.settled
     if (settled === false) {
-      const root = await this.attempt("reading the task", () =>
-        board.thread(taskId)
-      )
-      if (this.manual !== "stop" && root?.message.task?.state === "claimed")
+      if (this.manual !== "stop" && settlement?.taskState === "claimed")
         releasedByRunner =
           (await this.attempt("release", () =>
             board.claims.release(taskId, this.harness)
@@ -1294,4 +1326,20 @@ function startedWhere(workspace: Workspace | null): string {
     default:
       return ""
   }
+}
+
+/** Why a requested model and effort could not be used, in words for the run's reply. */
+export function choiceRefusal(
+  harness: string,
+  choice: { model: string; effort: string } | undefined,
+  state: { discovered: boolean; models: boolean }
+): string {
+  const what = choice
+    ? `${choice.model} at ${choice.effort} effort`
+    : "the requested model"
+  if (state.models)
+    return `Not started: ${harness} does not offer ${what}. Reopen the run dialog.`
+  if (!state.discovered)
+    return `Not started: ${harness} cannot list its models, so ${what} could not be verified.`
+  return `Not started: ${harness} model discovery failed, so ${what} could not be verified. Retry once discovery recovers.`
 }

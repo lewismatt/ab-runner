@@ -12,7 +12,6 @@ import { dockerExecutor } from "./endpoints/docker"
 import type { Executor } from "./endpoints/executor"
 import { sshExecutor, sshVia } from "./endpoints/ssh"
 import { addSandboxTime, monthStore } from "./sandbox/usage"
-import { readRegistry } from "./registry"
 import { billing, findEndpoint } from "@ab-runner/protocol/runs/endpoints"
 import {
   blobUsageStore,
@@ -64,7 +63,14 @@ if (checkoutInsideRepos(RUNNER_CHECKOUT, config.reposDir))
   )
 if (config.web?.listen.kind !== "systemd")
   console.log("systemd socket not supplied, skipping activation")
-if (userInfo().username !== "agent")
+const serviceUser = (() => {
+  try {
+    return userInfo().username
+  } catch {
+    return undefined // a uid absent from /etc/passwd, as in a container run with --user
+  }
+})()
+if (serviceUser !== "agent")
   console.log("agent account not selected, using current service user")
 if (process.env.RUNNER_PORTABLE === "on")
   console.log(
@@ -165,7 +171,7 @@ const discoverEndpoint = Object.fromEntries(
     return [[remote.endpoint.environment, discover]]
   })
 )
-const runner = new Runner({
+const runner: Runner = new Runner({
   executors,
   remoteAdapters,
   discoverEndpoint,
@@ -180,12 +186,7 @@ const runner = new Runner({
     const { cents } = price
     if (!cents) return false
     if (config.transcripts?.kind !== "blob") return false
-    const { capCents } = readRegistry(
-      await board.registryRoots(),
-      config.machine,
-      config.appPrincipal,
-      config.team
-    )
+    const { capCents } = await runner.refresh()
     return reserve(spendStore(config.transcripts.token), capCents, cents)
   },
   board,

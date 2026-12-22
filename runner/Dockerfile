@@ -27,7 +27,7 @@ ARG CODEX_VERSION=0.179.0
 ARG GROK_VERSION=1.0.116
 ARG AGENT_BROWSER_VERSION=0.45.1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git gh ca-certificates curl chromium bubblewrap \
+      git gh ca-certificates curl chromium bubblewrap python3 python-is-python3 jq ripgrep unzip tini \
  && rm -rf /var/lib/apt/lists/* && useradd -m -s /bin/bash agent \
  && npm install -g "pnpm@${PNPM_VERSION}" "vercel@${VERCEL_VERSION}" \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
@@ -40,7 +40,10 @@ COPY --from=package /src/runner/dist ./
 RUN chmod -R a+rX /opt/board \
  && ln -s /opt/board/runner/src/main.mjs /usr/local/bin/ab-runner \
  && git config --system credential.https://github.com.helper '!gh auth git-credential'
-ENV PATH="/opt/board/bin:/home/agent/.local/bin:${PATH}" RUNNER_BOARD_CLI=vb
+ENV PATH="/opt/board/bin:/home/agent/.local/bin:${PATH}" RUNNER_BOARD_CLI=vb \
+    HOME=/home/agent XDG_CACHE_HOME=/home/agent/.cache \
+    npm_config_cache=/home/agent/.cache/npm PNPM_HOME=/home/agent/.local/share/pnpm \
+    COREPACK_HOME=/home/agent/.cache/corepack
 # Portable mode: bubblewrap boxes need unconfined seccomp/AppArmor on some
 # hosts, so by default the container is the isolation boundary and runs
 # share the agent user and home. compose.yaml documents the opt-in
@@ -49,4 +52,6 @@ ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium RUNNER_PORTABLE=on RUNNER_OU
 USER agent
 WORKDIR /home/agent
 HEALTHCHECK CMD curl -fsS http://127.0.0.1:${RUNNER_HEALTH_PORT}/health || exit 1
-ENTRYPOINT ["node","/opt/board/runner/src/main.mjs"]
+# tini as PID 1 reaps orphaned grandchildren (vitest/esbuild/chromium
+# corpses otherwise accumulate as zombies under the runner, ABR-17).
+ENTRYPOINT ["/usr/bin/tini","--","node","/opt/board/runner/src/main.mjs"]

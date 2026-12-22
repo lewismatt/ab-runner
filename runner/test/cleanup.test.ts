@@ -212,6 +212,54 @@ describe("worktree cleanup (AB-81)", () => {
     expect(existsSync(entry.path)).toBe(true)
   })
 
+  it("removes a worktree holding only untracked review scratch, with no notice (ABR-19)", async () => {
+    const entry = await worktree("dm-7-scratch")
+    for (const name of ["findings.md", "summary.md", "verdict.md"])
+      writeFileSync(join(entry.path, name), "scratch\n")
+
+    const result = await sweep()
+
+    expect(result.removed).toEqual([entry.path])
+    expect(result.kept).toEqual([])
+    expect(existsSync(entry.path)).toBe(false)
+    expect(await keptReplies(entry.taskId)).toEqual([])
+  })
+
+  it("still keeps real work next to review scratch (ABR-19)", async () => {
+    const entry = await worktree("dm-7-scratch-notes")
+    writeFileSync(join(entry.path, "findings.md"), "scratch\n")
+    writeFileSync(join(entry.path, "notes.md"), "draft\n")
+
+    expect((await sweep()).kept).toEqual([
+      { path: entry.path, reason: "uncommitted" },
+    ])
+    expect(existsSync(entry.path)).toBe(true)
+    expect(await keptReplies(entry.taskId)).toHaveLength(1)
+  })
+
+  it("keeps a scratch name in a subdirectory (ABR-19)", async () => {
+    const entry = await worktree("dm-7-scratch-sub")
+    mkdirSync(join(entry.path, "docs"))
+    writeFileSync(join(entry.path, "docs", "findings.md"), "kept\n")
+
+    expect((await sweep()).kept).toEqual([
+      { path: entry.path, reason: "uncommitted" },
+    ])
+    expect(existsSync(entry.path)).toBe(true)
+  })
+
+  it("keeps a tracked scratch name once modified (ABR-19)", async () => {
+    const entry = await worktree("dm-7-scratch-tracked")
+    commit(entry.path, "summary.md")
+    git(entry.path, "push", "-q", "origin", "dm-7-scratch-tracked")
+    writeFileSync(join(entry.path, "summary.md"), "edited\n")
+
+    expect((await sweep()).kept).toEqual([
+      { path: entry.path, reason: "uncommitted" },
+    ])
+    expect(existsSync(entry.path)).toBe(true)
+  })
+
   it("judges a worktree by the clone's record of it, not a `.git` a run planted (AB-139)", async () => {
     const entry = await worktree("dm-7-planted")
     writeFileSync(join(entry.path, "README.md"), "changed\n")

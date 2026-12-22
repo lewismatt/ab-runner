@@ -182,6 +182,8 @@ export type SweepOptions = {
   reposDir: string
   /** Tasks a run in this process is live on: their worktrees are never touched. */
   liveTasks: () => ReadonlySet<string>
+  /** When given, check only ledger entries for these tasks (ABR-16). */
+  taskIds?: ReadonlySet<string>
   exec?: Exec
   signal?: AbortSignal
   log?: (line: string) => void
@@ -210,9 +212,10 @@ export async function sweepWorktrees(
 
   for (const entry of readLedger(options.logDir, options.reposDir)) {
     if (options.signal?.aborted) break
+    if (options.taskIds && !options.taskIds.has(entry.taskId)) continue
     if (options.liveTasks().has(entry.taskId)) continue
     try {
-      const { message, replies } = await options.board.thread(entry.taskId)
+      const message = await options.board.threadRoot(entry.taskId)
       if (!DONE_STATES.includes(message.task?.state ?? "")) continue
       const label = parseRunLabel(message.labels?.run)
       if (
@@ -244,6 +247,7 @@ export async function sweepWorktrees(
       if (reason) {
         result.kept.push({ path: entry.path, reason: reason.kind })
         if (entry.kept !== reason.kind) {
+          const { replies } = await options.board.thread(entry.taskId)
           const already = replies.some(
             (r) =>
               !r.deleted &&
@@ -294,6 +298,9 @@ export async function sweepWorktrees(
   return result
 }
 
+/** Untracked root files a review run writes as scratch (ABR-19): never kept. */
+const SCRATCH = new Set(["findings.md", "summary.md", "verdict.md"])
+
 /** Why a worktree must stay: changes not committed, or commits on no `origin` branch. */
 async function keepReason(
   path: string,
@@ -301,7 +308,15 @@ async function keepReason(
 ): Promise<{ kind: KeepReason; words: string } | null> {
   const status = await git(["-C", path, "status", "--porcelain", NO_SUBMODULES])
   if (status.code !== 0) throw new Error(`git status failed in ${path}`)
-  if (status.output.trim())
+  // Review scratch is not work worth keeping a worktree for (ABR-19).
+  const dirty = status.output
+    .split("\n")
+    .filter(
+      (line) =>
+        line.trim() &&
+        !(line.startsWith("?? ") && SCRATCH.has(line.slice(3).trim()))
+    )
+  if (dirty.length)
     return { kind: "uncommitted", words: "it has uncommitted changes" }
   const ahead = await git([
     "-C",
