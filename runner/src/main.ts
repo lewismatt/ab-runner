@@ -14,7 +14,12 @@ import { sshExecutor, sshVia } from "./endpoints/ssh"
 import { addSandboxTime, monthStore } from "./sandbox/usage"
 import { readRegistry } from "./registry"
 import { billing, findEndpoint } from "@ab-runner/protocol/runs/endpoints"
-import { readAntigravityUsage, readClaudeUsage, readCodexUsage } from "./usage"
+import {
+  blobUsageStore,
+  readAntigravityUsage,
+  readClaudeUsage,
+  readCodexUsage,
+} from "./usage"
 import { antigravityModels, claudeModels, codexModels } from "./harness/models"
 import { antigravityAdapter } from "./harness/antigravity"
 import { claudeAdapter } from "./harness/claude"
@@ -191,6 +196,10 @@ const runner = new Runner({
     : () => readClaudeUsage(config.claudeCommand, claude.env(probeEnv)),
   readAntigravityUsage: () =>
     readAntigravityUsage(config.antigravityCommand, antigravity.env(probeEnv)),
+  usageStore:
+    config.transcripts?.kind === "blob"
+      ? blobUsageStore(config.transcripts.token)
+      : undefined,
   machine: config.machine,
   adapters: [claude, codex, grokAdapter(), antigravity],
   sandbox: config.sandbox

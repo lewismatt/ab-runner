@@ -10,7 +10,25 @@ import {
 } from "@ab-runner/protocol/runs/models"
 import { claudeAdapter } from "../src/harness/claude"
 import { codexAdapter } from "../src/harness/codex"
-import { antigravityModels } from "../src/harness/models"
+import {
+  antigravityModels,
+  claudeModels,
+  codexModels,
+} from "../src/harness/models"
+
+async function withModelCli(
+  script: string,
+  test: (command: string) => Promise<void>
+) {
+  const dir = mkdtempSync(join(tmpdir(), "discover-models-"))
+  try {
+    const command = join(dir, "models")
+    writeFileSync(command, `#!/bin/sh\n${script}\n`, { mode: 0o700 })
+    await test(command)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 const models = {
   alpha: ["low", "medium"],
@@ -44,6 +62,108 @@ it.each([undefined, "session"])(
       '--model beta -c model_reasoning_effort="high"'
     )
     for (const cli of [claude, codex]) expect(cli.args).not.toContain("old")
+  }
+)
+
+it.each([256, 257])(
+  "advertises a Claude catalog of %i characters only as far as it fits",
+  async (size) => {
+    const first = "primary-" + "a".repeat(72)
+    const second = "secondary-" + "b".repeat(70)
+    const preferred = "preferred-" + "p".repeat(size - 188)
+    const efforts = ["low", "medium", "high"]
+    const catalog = {
+      [first]: efforts,
+      [second]: efforts,
+      [preferred]: efforts,
+    }
+    expect(encodeModels(catalog)).toHaveLength(size)
+
+    const response = JSON.stringify({
+      type: "control_response",
+      response: {
+        response: {
+          models: Object.keys(catalog).map((resolvedModel) => ({
+            resolvedModel,
+            supportsEffort: true,
+            supportedEffortLevels: efforts,
+          })),
+        },
+      },
+    })
+    await withModelCli(
+      "read -r request; printf '%s\\n' \"$RESPONSE\"",
+      async (command) => {
+        const advertised = await claudeModels(
+          command,
+          { RESPONSE: response },
+          preferred
+        )
+        expect(Object.keys(advertised)).toEqual(
+          size === 256 ? [preferred, first, second] : [preferred, first]
+        )
+        expect(advertised[preferred]).toEqual(efforts)
+        expect(encodeModels(advertised).length).toBeLessThanOrEqual(256)
+      }
+    )
+  }
+)
+
+it.each([
+  ["Claude", claudeModels],
+  ["Codex", codexModels],
+  ["Antigravity", antigravityModels],
+] as const)(
+  "%s surfaces an early process exit and its stderr",
+  async (_harness, discover) => {
+    await withModelCli(
+      "echo 'Could not load model inventory' >&2; exit 7",
+      async (command) => {
+        await expect(discover(command, {})).rejects.toThrow(
+          "Model probe exited with code 7: Could not load model inventory"
+        )
+      }
+    )
+  }
+)
+
+it("distinguishes a missing Claude executable from a response without models", async () => {
+  await withModelCli("read -r request; exit 0", async (command) => {
+    await expect(claudeModels(`${command}-missing`, {})).rejects.toThrow(
+      "ENOENT"
+    )
+    await expect(claudeModels(command, {})).rejects.toThrow("No model list")
+  })
+})
+
+it.each([
+  ["stderr", "sleep 25 </dev/null >/dev/null &"],
+  ["all stdio", "sleep 25 &"],
+] as const)(
+  "does not wait for a descendant holding %s after the probe exits",
+  async (_held, background) => {
+    const dir = mkdtempSync(join(tmpdir(), "discover-models-linger-"))
+    const pidFile = join(dir, "sleep.pid")
+    try {
+      await withModelCli(
+        `${background}\necho $! > "$PID_FILE"\necho 'boom' >&2\nexit 7`,
+        async (command) => {
+          const started = Date.now()
+          await expect(
+            claudeModels(command, { PID_FILE: pidFile })
+          ).rejects.toThrow("Model probe exited with code 7: boom")
+          expect(Date.now() - started).toBeLessThan(5_000)
+        }
+      )
+    } finally {
+      try {
+        const pid = Number(readFileSync(pidFile, "utf8").trim())
+        if (pid > 0) process.kill(pid, "SIGKILL")
+      } catch {
+        // Already gone.
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 )
 
