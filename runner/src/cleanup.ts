@@ -301,7 +301,13 @@ async function keepReason(
 ): Promise<{ kind: KeepReason; words: string } | null> {
   const status = await git(["-C", path, "status", "--porcelain", NO_SUBMODULES])
   if (status.code !== 0) throw new Error(`git status failed in ${path}`)
-  if (status.output.trim())
+  // Review scratch (findings/summary/verdict) is not work worth keeping a
+  // worktree for (ABR-19): ignore those untracked names at the root.
+  const SCRATCH = new Set(["findings.md", "summary.md", "verdict.md"])
+  const dirty = status.output
+    .split("\n")
+    .filter((line) => line.trim() && !(line.startsWith("?? ") && SCRATCH.has(line.slice(3).trim())))
+  if (dirty.length)
     return { kind: "uncommitted", words: "it has uncommitted changes" }
   const ahead = await git([
     "-C",
