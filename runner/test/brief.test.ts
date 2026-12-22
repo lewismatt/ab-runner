@@ -81,13 +81,13 @@ describe("the brief's tool check (AB-137)", () => {
     const runner = join(import.meta.dirname, "..")
     for (const scripts of [true, false])
       expect(runFacts({ ...context, harness: "codex", scripts })).toContain(
-        `pnpm --dir ${runner} start --check --harnesses codex`
+        `pnpm --config.verify-deps-before-run=false --dir ${runner} start --check --harnesses codex`
       )
   })
 
   it("quotes an odd path and leaves out an unsafe harness name", () => {
     expect(checkCommand("$(x)", "/srv/my repo's/runner")).toBe(
-      `pnpm --dir '/srv/my repo'\\''s/runner' start --check`
+      `pnpm --config.verify-deps-before-run=false --dir '/srv/my repo'\\''s/runner' start --check`
     )
   })
 })

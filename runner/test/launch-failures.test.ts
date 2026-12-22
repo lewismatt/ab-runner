@@ -94,17 +94,21 @@ describe("a run that can't start (AB-140)", () => {
   })
 
   it("doesn't claim when it's stopped while it's being set up", async () => {
-    const w = await setup({ mode: "exit" })
-    const original = w.memory.board.thread.bind(w.memory.board)
-    let reads = 0
-    vi.spyOn(w.memory.board, "thread").mockImplementation(async (id) => {
-      // The run's own read of the request, just before it claims: stop now.
-      if (id === w.taskId && ++reads === 2) void w.runner.stop("shutting down")
-      return original(id)
+    let checked = false
+    const w = await setup({
+      mode: "exit",
+      runner: {
+        reservePaid: async () => {
+          // Inside Run.execute(), just before it claims: stop now.
+          checked = true
+          void w.runner.stop("shutting down")
+          return true
+        },
+      },
     })
     const claim = vi.spyOn(w.memory.board.claims, "claim")
     await w.runner.handle(await requestRun(w))
-    await until(async () => reads >= 2)
+    await until(async () => checked)
     await w.runner.stop("shutting down")
     expect(claim).not.toHaveBeenCalled()
     const t = await thread(w)

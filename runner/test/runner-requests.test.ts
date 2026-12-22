@@ -1,5 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { policyText } from "@ab-runner/protocol/runs/policy"
 import { describe, expect, it } from "vitest"
 import { antigravityAdapter } from "../src/harness/antigravity"
 import { claudeAdapter } from "../src/harness/claude"
@@ -257,5 +258,97 @@ describe("which requests run, and when", () => {
     const t = await thread(w)
     expect(t.replies).toEqual([])
     expect(t.message.task?.state).toBe("ready")
+  })
+
+  describe("orchestrator profile under direct-home, over the board feed (ABR-15)", () => {
+    const post = async (
+      w: Awaited<ReturnType<typeof setup>>,
+      label: string,
+      mode: "implement" | "review" = "review"
+    ) => {
+      await w.memory.team.as(ADMIN).post("agent-board/projects", {
+        text: policyText({ dispatch: "direct-home" }),
+        labels: { kind: "policy" },
+      })
+      await w.memory.team.label(w.taskId, { set: { run: label } })
+      await w.memory.team.as("orchestrator").reply(w.taskId, {
+        text: `Run requested on ${MACHINE} with ${w.harness}`,
+        labels: {
+          kind: "run",
+          run: RUN,
+          machine: MACHINE,
+          harness: w.harness,
+          mode,
+        },
+      })
+    }
+
+    it("starts a request whose run label is well formed", async () => {
+      const w = await setup({ mode: "exit" })
+      const following = w.runner.start()
+      try {
+        await new Promise((r) => setTimeout(r, 100))
+        await post(w, `requested:${MACHINE}/${w.harness}:${RUN}`, "implement")
+        await until(
+          async () => replies(await thread(w), "run-status").length > 0
+        )
+        expect(replies(await thread(w), "run-status")[0].labels.status).toBe(
+          "started"
+        )
+      } finally {
+        await w.runner.stop()
+        await following
+      }
+    })
+
+    it("answers a request whose run label has a slash for the colon, never silence", async () => {
+      const w = await setup({ mode: "exit" })
+      const following = w.runner.start()
+      try {
+        await new Promise((r) => setTimeout(r, 100))
+        const malformed = `requested:${MACHINE}/${w.harness}/${RUN}`
+        await post(w, malformed)
+        await until(
+          async () => replies(await thread(w), "run-status").length > 0
+        )
+        await w.runner.idle()
+        const t = await thread(w)
+        const [status, ...more] = replies(t, "run-status")
+        expect(more).toEqual([])
+        expect(status.labels).toMatchObject({ status: "refused", run: RUN })
+        expect(status.text).toContain(malformed)
+        expect(status.text).toContain(
+          `requested:${MACHINE}/${w.harness}:${RUN}`
+        )
+        expect(replies(t, "session")).toEqual([])
+        expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+      } finally {
+        await w.runner.stop()
+        await following
+      }
+    })
+
+    it("answers a request on a task with no run label", async () => {
+      const w = await setup({ mode: "exit" })
+      await w.memory.team.as(ADMIN).post("agent-board/projects", {
+        text: policyText({ dispatch: "direct-home" }),
+        labels: { kind: "policy" },
+      })
+      const request = await w.memory.team.as("orchestrator").reply(w.taskId, {
+        text: "Run requested",
+        labels: {
+          kind: "run",
+          run: RUN,
+          machine: MACHINE,
+          harness: w.harness,
+          mode: "review",
+        },
+      })
+      expect(await w.runner.handle(request)).toBe("queued")
+      await w.runner.idle()
+      const [status] = replies(await thread(w), "run-status")
+      expect(status.labels.status).toBe("refused")
+      expect(status.text).toContain("has no run label")
+    })
   })
 })

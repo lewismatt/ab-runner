@@ -11,6 +11,11 @@ it to another machine over SSH, start it in a Docker container, or spawn a
 Vercel Sandbox, each with the context, credentials and environment that run
 needs.
 
+To drive the runner from your own board, CLI, or custom UI, read the
+[control-plane interface](docs/interface.md) (includes a worked minimal
+example). To have a coding agent set up and wire a runner end to end, use
+[`skills/wire-ab-runner/SKILL.md`](skills/wire-ab-runner/SKILL.md).
+
 Licensed under [Apache-2.0](LICENSE).
 
 ## What is here
@@ -19,7 +24,8 @@ Licensed under [Apache-2.0](LICENSE).
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runner/`            | The daemon (`@ab-runner/runner`): it follows the board, claims, runs and records                                                                                         |
 | `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share (run requests, run labels, settings, endpoints, model catalogs, agent profiles, handoffs and tasks) |
-| `skills/`            | Instructions the runner gives an agent profile, such as the board orchestrator                                                                                              |
+| `docs/interface.md`  | The control-plane interface: records, ownership, trust rules, heartbeat, output/transcripts, compatibility rules and a worked example                                       |
+| `skills/`            | Agent skills: `board-orchestrator` (run profile instructions) and `wire-ab-runner` (end-to-end setup and troubleshooting)                                                   |
 | `compose.yaml`       | The default Docker install, with `.env.example` beside it                                                                                                                    |
 
 The board app itself is a separate, private Next.js app. Anything that writes the
@@ -74,7 +80,7 @@ Antigravity), and runs as an unprivileged user inside the container.
 ```sh
 git clone https://github.com/lewismatt/ab-runner.git
 cd ab-runner
-cp .env.example .env   # fill in machine, team, project id, git identity
+cp .env.example .env   # fill in machine, team, project id, git identity, RUNNER_BLOB_TOKEN
 ```
 
 Then sign in (next section) and start it with `docker compose up -d`. The
@@ -88,6 +94,11 @@ logs in one named volume, so they survive recreate and upgrade. The image also
 carries `python3`, `jq`, `ripgrep`, `unzip` and `tini` (as PID 1, reaping
 orphaned processes), and points the npm, pnpm and corepack caches at the home
 volume so tools never write under the root-owned `/opt/board`.
+no ports (including no live-view port) — the runner only calls out — and keeps
+sign-ins, clones and run logs in one named volume, so they survive recreate and
+upgrade. The image sets `RUNNER_OUTPUT=push`, so set `RUNNER_BLOB_TOKEN` to a
+private Vercel Blob read-write token (`vercel_blob_rw_...`) in `.env` before
+starting (or `RUNNER_TRANSCRIPT_DIR` when running against a local `BOARD_URL`).
 
 Sign in once, inside the container, for the board and each harness you
 enable in `RUNNER_HARNESSES`:
@@ -224,7 +235,8 @@ from the board.
 | `RUNNER_TOOLS_REPO`                          | unset (no board tools)                   | The board app's `owner/repo`: kept checked out at its newest main in `<clone>.tools`, for runs' `pnpm task` and `pnpm nit` |
 | `RUNNER_LOG_DIR`                             | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers                                                                    |
 | `RUNNER_IDLE_MINUTES`                        | `45`                                     | Minutes without output before a run is stopped                                                               |
-| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts and usage readings; without it, Sandbox time isn't recorded for Settings |
+| `RUNNER_OUTPUT`                              | `push` (Docker), `tailnet` (host)        | `push` uploads masked snapshots to the transcript store; `tailnet` serves the live view over Tailscale       |
+| `RUNNER_BLOB_TOKEN`                          | required for `push` (Docker default); optional for `tailnet` (host default) | A private Vercel Blob store for transcripts and usage readings; without it, host logs stay local and Sandbox time isn't recorded for Settings |
 | `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
 | `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
 | `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |
@@ -235,9 +247,26 @@ from the board.
 1. An admin presses Run. The board app writes a run request on the task's
    thread, as its production deployment, naming the machine, endpoint, harness,
    model and effort.
-2. The runner sees the request, checks it was written by the app for an admin,
-   and checks the endpoint has a free slot and offers that model.
-3. It claims the task for the harness, makes a worktree on the task's branch
+2. The runner follows the board's event feed without a server-side label filter
+   (long-polling and filtering events in memory) and keeps a single-flight
+   cached registry while the feed is live. Registry root changes (excluding
+   runner heartbeat writes), feed errors, and a 15-minute safety TTL invalidate
+   and refresh the cache; invalidated reads never overwrite newer state.
+3. When a request arrives, the runner checks it against the cached registry (or
+   reads fresh when stale or offline) to confirm it was written by the app for
+   an admin and that the endpoint has a free slot and offers that model.
+   Before claiming and launching any review, orchestrated, or profile run
+   (whether starting immediately or after waiting), it always reads a fresh
+   registry so policy and profile changes take effect. A request whose task
+   `run` label is missing or malformed is answered `refused` with the label to
+   set, never ignored; a label naming another run drops quietly. Review
+   refusals name the specific failed condition.
+4. For automatic reviews, the runner skips ineligible tasks it already checked
+   while the feed is live. Thread activity, registry changes, run finishes,
+   feed reconnects, and periodic 15-minute reconciliation clear the skip cache
+   so missed activity recovers; in-flight scans never re-cache invalidated
+   tasks.
+5. It claims the task for the harness, makes a worktree on the task's branch
    and writes a brief: the task, the latest review, how to hand off, and board
    rules for filing follow-up work. With `RUNNER_TOOLS_REPO` set, it first
    brings the board tools checkout to the board app's newest main (installing
@@ -245,10 +274,11 @@ from the board.
    names that folder for `pnpm task` and `pnpm nit`; agents never pick a task
    key. If the refresh fails, or the run is on another endpoint, the brief says
    the tools aren't available instead, and so does the run's started status.
-4. It starts the CLI and streams its output to the run's log and, over the
+6. It starts the CLI and streams its output to the run's log and, over the
    tailnet, to the board's live view.
-5. When the agent hands off, or stops, the runner records the session on the
-   thread, uploads the transcript, and cleans up.
+7. When the agent hands off, or stops, the runner records the session on the
+   thread, uploads the transcript, and cleans up (sweeping only the finished
+   task's worktree ledger entry; startup and hourly sweeps check the rest).
 
 The runner only calls out: to the board, to GitHub and to the endpoints. It
 opens nothing to the internet. The live view is served over Tailscale only.
