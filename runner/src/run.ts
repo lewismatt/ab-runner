@@ -499,7 +499,10 @@ export class Run {
       const models = await adapter.models?.().catch(() => undefined)
       if (!supported(models, request.choice))
         return this.refuse(
-          "Not started: model or effort unavailable. Reopen the run dialog."
+          choiceRefusal(adapter.name, request.choice, {
+            discovered: Boolean(adapter.models),
+            models: Boolean(models),
+          })
         )
     }
     // 2. The prompt, from the task as it is before the claim.
@@ -1323,4 +1326,20 @@ function startedWhere(workspace: Workspace | null): string {
     default:
       return ""
   }
+}
+
+/** Why a requested model and effort could not be used, in words for the run's reply. */
+export function choiceRefusal(
+  harness: string,
+  choice: { model: string; effort: string } | undefined,
+  state: { discovered: boolean; models: boolean }
+): string {
+  const what = choice
+    ? `${choice.model} at ${choice.effort} effort`
+    : "the requested model"
+  if (state.models)
+    return `Not started: ${harness} does not offer ${what}. Reopen the run dialog.`
+  if (!state.discovered)
+    return `Not started: ${harness} cannot list its models, so ${what} could not be verified.`
+  return `Not started: ${harness} model discovery failed, so ${what} could not be verified. Retry once discovery recovers.`
 }
