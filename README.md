@@ -103,7 +103,7 @@ the home volume ownership first, before the first sign-in and whenever either
 value changes on an existing volume:
 
 ```sh
-docker compose run --rm --user root --entrypoint sh ab-runner -c 'chown -R ""$AB_RUNNER_UID:$AB_RUNNER_GID"" /home/agent'
+docker compose run --rm --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint sh ab-runner -c 'chown -R ${AB_RUNNER_UID:-1001}:${AB_RUNNER_GID:-1001} /home/agent'
 ```
 
 Sign in once, inside the container, for the board and each harness you

@@ -56,3 +56,8 @@ jobs:
           docker run --rm --user 12345:12345 -e HOME=/tmp/home --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && pnpm --config.verify-deps-before-run=false --dir /opt/board/runner start --check' > pkgcheck.txt 2>&1 || true
           cat pkgcheck.txt
           ! grep -qi EACCES pkgcheck.txt
+          grep -F 'ok       node' pkgcheck.txt
+          ! grep -F 'is missing or cannot run' pkgcheck.txt
+          timeout 10 docker run --rm --user 12345:12345 -e HOME=/tmp/home -e RUNNER_MACHINE=ci -e RUNNER_TEAM=your-team -e RUNNER_APP_PROJECT_ID=prj_ci --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && node /opt/board/runner/src/main.mjs' > startup.txt 2>&1 || true
+          cat startup.txt
+          ! grep -qi 'userInfo\|ENOENT.*passwd' startup.txt
