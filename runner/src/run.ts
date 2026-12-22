@@ -1343,4 +1343,3 @@ export function choiceRefusal(
     return `Not started: ${harness} cannot list its models, so ${what} could not be verified.`
   return `Not started: ${harness} model discovery failed, so ${what} could not be verified. Retry once discovery recovers.`
 }
-

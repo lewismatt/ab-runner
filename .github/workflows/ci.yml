@@ -44,7 +44,7 @@ jobs:
           docker run --rm --entrypoint sh ab-runner:ci -c '
             claude --version && codex --version && grok --version &&
             agy --version && gh --version && vercel --version &&
-            agent-browser --version && bwrap --version && git --version'
+            agent-browser --version && bwrap --version && git --version && python --version && jq --version && rg --version
           # Usage reads need agy 1.5.22 or later (agy usage --json); the
           # image installs it unpinned, so fail loudly if it is older.
           agy_version=$(docker run --rm --entrypoint agy ab-runner:ci --version)
@@ -53,3 +53,6 @@ jobs:
             -e RUNNER_APP_PROJECT_ID=prj_ci ab-runner:ci --check > check.txt || true
           cat check.txt
           ! grep -F 'is missing or cannot run' check.txt
+          docker run --rm --user 12345:12345 -e HOME=/tmp/home --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && pnpm --config.verify-deps-before-run=false --dir /opt/board start --check' > pkgcheck.txt 2>&1 || true
+          cat pkgcheck.txt
+          ! grep -qi EACCES pkgcheck.txt

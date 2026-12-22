@@ -93,12 +93,18 @@ no ports — the runner only calls out — and keeps sign-ins, clones and run
 logs in one named volume, so they survive recreate and upgrade. The image also
 carries `python3`, `jq`, `ripgrep`, `unzip` and `tini` (as PID 1, reaping
 orphaned processes), and points the npm, pnpm and corepack caches at the home
-volume so tools never write under the root-owned `/opt/board`.
-no ports (including no live-view port) — the runner only calls out — and keeps
-sign-ins, clones and run logs in one named volume, so they survive recreate and
-upgrade. The image sets `RUNNER_OUTPUT=push`, so set `RUNNER_BLOB_TOKEN` to a
+volume so tools never write under the root-owned `/opt/board`. The image sets
+`RUNNER_OUTPUT=push`, so set `RUNNER_BLOB_TOKEN` to a
 private Vercel Blob read-write token (`vercel_blob_rw_...`) in `.env` before
 starting (or `RUNNER_TRANSCRIPT_DIR` when running against a local `BOARD_URL`).
+
+If you set `AB_RUNNER_UID`/`AB_RUNNER_GID` to anything but the defaults, prepare
+the home volume ownership first, before the first sign-in and whenever either
+value changes on an existing volume:
+
+```sh
+docker compose run --rm --user root --entrypoint sh ab-runner -c 'chown -R ""$AB_RUNNER_UID:$AB_RUNNER_GID"" /home/agent'
+```
 
 Sign in once, inside the container, for the board and each harness you
 enable in `RUNNER_HARNESSES`:

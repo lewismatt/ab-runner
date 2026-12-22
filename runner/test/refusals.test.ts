@@ -25,4 +25,3 @@ it("never prints undefined without a choice", () => {
     choiceRefusal("pi", undefined, { discovered: true, models: false })
   ).not.toContain("undefined")
 })
-
