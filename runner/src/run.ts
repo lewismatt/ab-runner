@@ -475,7 +475,9 @@ export class Run {
       const models = await adapter.models?.().catch(() => undefined)
       if (!supported(models, request.choice))
         return this.refuse(
-          "Not started: model or effort unavailable. Reopen the run dialog."
+          models
+            ? `Not started: ${adapter.name} does not offer ${request.choice?.model} at ${request.choice?.effort} effort. Reopen the run dialog.`
+            : `Not started: ${adapter.name} model discovery failed, so ${request.choice?.model} at ${request.choice?.effort} effort could not be verified. Retry once discovery recovers.`
         )
     }
     // 2. The prompt, from the task as it is before the claim.
@@ -490,7 +492,9 @@ export class Run {
         ) ||
         (this.input.automatic && !this.input.reviews?.enabled))
     )
-      return this.refuse("Not started: this reviewer is no longer eligible.")
+      return this.refuse(
+        `Not started: ${request.harness} cannot review this task now (stage, review policy, last implementer, or the configured reviewers list). Check the task and Settings, then reopen the run dialog.`
+      )
     if (task) {
       const handoff = buildHandoffJson(task, {
         team: this.deps.team,
