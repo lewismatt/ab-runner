@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { choiceRefusal, reviewRefusal } from "../src/run.js"
+import { choiceRefusal } from "../src/run.js"
 
 const choice = { model: "m1", effort: "high" }
 
@@ -26,8 +26,3 @@ it("never prints undefined without a choice", () => {
   ).not.toContain("undefined")
 })
 
-it("tells automatic reviews apart from manual ones", () => {
-  expect(reviewRefusal("claude", true)).toContain("automatic reviews are off")
-  expect(reviewRefusal("claude", true)).not.toContain("run dialog")
-  expect(reviewRefusal("claude", false)).toContain("reopen the run dialog")
-})

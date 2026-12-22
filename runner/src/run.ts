@@ -1344,9 +1344,3 @@ export function choiceRefusal(
   return `Not started: ${harness} model discovery failed, so ${what} could not be verified. Retry once discovery recovers.`
 }
 
-/** Why a review request was refused. */
-export function reviewRefusal(harness: string, automatic: boolean): string {
-  return automatic
-    ? `Not started: automatic reviews are off in Settings, or ${harness} cannot review this task now (stage, review policy, last implementer, or the configured reviewers list).`
-    : `Not started: ${harness} cannot review this task now (stage, review policy, last implementer, or the configured reviewers list). Check the task and Settings, then reopen the run dialog.`
-}
