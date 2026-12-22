@@ -30,17 +30,24 @@ Then pick the endpoint mix and output mode:
 
 | Endpoint type | Config | Isolation & sign-in | Output options |
 | --- | --- | --- | --- |
-| `local` (runner's own machine) | `RUNNER_ENVIRONMENT` (default `home`) | Host: bubblewrap for non-Claude harnesses. Docker: container boundary by default. Uses this runner's sign-ins. | `tailnet` (default) or `push` |
+| `local` (runner's own machine) | `RUNNER_ENVIRONMENT` (default `home`) | Host: bubblewrap for non-Claude harnesses. Docker: container boundary by default. Uses this runner's sign-ins. | `push` (Docker default) or `tailnet` (host default) |
 | `ssh` (remote Linux host) | `RUNNER_ENDPOINTS=gpu-box@ssh` (or `*<slots>`) | Runs on the remote machine as its SSH user with that machine's own sign-ins; the runner sends it no keys. | Inherits `RUNNER_OUTPUT` |
 | `docker` (container on local or remote Docker) | `RUNNER_ENDPOINTS=lab@docker` (or `*<slots>`) | Container per run. Claude uses `CLAUDE_LOGIN`; Codex is always paid (`CODEX_CENTS` + `OPENAI_API_KEY` + `RUNNER_BLOB_TOKEN`). | Inherits `RUNNER_OUTPUT` |
 | `sandbox` (Vercel Sandbox) | `RUNNER_SANDBOX=on` | Fresh microVM per run with brokered tokens. Claude uses `RUNNER_SANDBOX_CLAUDE_LOGIN`; Codex is always paid (`RUNNER_SANDBOX_CODEX_CENTS` + `RUNNER_SANDBOX_OPENAI_API_KEY` + `RUNNER_BLOB_TOKEN`). | Inherits `RUNNER_OUTPUT` |
 
-Output mode (`RUNNER_OUTPUT`):
+Output mode (`RUNNER_OUTPUT`) defaults differ by install mode:
 
-- **`tailnet` (default):** live SSE stream and read-only file/diff browsing over
-  Tailscale only. Requires `RUNNER_BOARD_ORIGIN` when the web server is on.
-- **`push`:** runner uploads masked, gzipped snapshots to private Vercel Blob
-  every ~5s while running. Requires `RUNNER_BLOB_TOKEN`.
+- **`push` (Docker Compose default, set in `runner/Dockerfile`):** runner
+  uploads masked, gzipped snapshots to private Vercel Blob every ~5s while
+  running. Requires `RUNNER_BLOB_TOKEN` (or `RUNNER_TRANSCRIPT_DIR` when
+  running against a local `BOARD_URL`); without a transcript store, startup
+  fails with `Push output needs a transcript store`. The shipped `compose.yaml`
+  publishes no live-view port.
+- **`tailnet` (host install default when `RUNNER_OUTPUT` is unset):** live SSE
+  stream and read-only file/diff browsing over Tailscale only, via
+  `runner/systemd/ab-runner.socket` and `tailscale serve`. Requires
+  `RUNNER_BOARD_ORIGIN` when the web server is on; `RUNNER_BLOB_TOKEN` is
+  optional.
 
 ## 2. Configure the environment
 
@@ -60,14 +67,17 @@ Set at minimum:
 - `RUNNER_APP_PROJECT_ID` — the control plane's Vercel project ID (`prj_...`).
   For local development against `BOARD_URL`, set `RUNNER_APP_PRINCIPAL` instead.
 - `RUNNER_HARNESSES` — comma-separated list, e.g. `claude` or `claude,codex,antigravity`.
+- `RUNNER_BLOB_TOKEN` — read-write token (`vercel_blob_rw_...`) for a private
+  Vercel Blob store. Required for the default Docker Compose configuration
+  because `runner/Dockerfile` sets `RUNNER_OUTPUT=push` (without it, startup
+  fails with `Push output needs a transcript store`). Also used for paid
+  Claude/Codex, recording Sandbox compute time, and storing usage readings off
+  the board. (Only when running against a local `BOARD_URL`, you can set
+  `RUNNER_TRANSCRIPT_DIR` instead.)
 - `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`.
 
 Optional settings:
 
-- `RUNNER_BLOB_TOKEN` — read-write token (`vercel_blob_rw_...`) for a private
-  Vercel Blob store (required for `RUNNER_OUTPUT=push`, paid Claude/Codex, and
-  recording Sandbox compute time). Usage readings also go there instead of on
-  the board.
 - `RUNNER_TOOLS_REPO` — control plane `owner/repo` if you want runs to keep a
   refreshed board tools checkout.
 - `RUNNER_IDLE_MINUTES` — idle timeout before stopping a run (default `45`).
@@ -76,6 +86,9 @@ Optional settings:
 - `AB_RUNNER_VERSION` or `AB_RUNNER_IMAGE` — pin a release tag or local build.
 - `RUNNER_PORTABLE=off` — only if you also uncomment the unconfined
   seccomp/AppArmor override in `compose.yaml` to re-enable bubblewrap boxes.
+- `RUNNER_OUTPUT` — defaults to `push` in the image. The shipped `compose.yaml`
+  publishes no live-view port, so switching to `RUNNER_OUTPUT=tailnet` does not
+  expose a live view without your own listener and Tailscale mapping.
 
 ### Host install (tarball + systemd)
 
@@ -113,6 +126,10 @@ Edit `~/.config/ab-runner/env` with the same `RUNNER_*` variables plus:
   serving the live view).
 - `RUNNER_CONTROL_LOGIN` — optional Tailscale login allowed to send replies,
   Stop, and Cancel via the live view.
+- `RUNNER_BLOB_TOKEN` — optional under the host default (`RUNNER_OUTPUT=tailnet`),
+  where finished logs stay local; required if you set `RUNNER_OUTPUT=push`, use
+  paid Claude/Codex, or want Sandbox compute time and usage readings stored in
+  private Vercel Blob.
 
 Add a systemd drop-in (`sudo systemctl edit ab-runner.service`) that sets
 `WorkingDirectory` and resets `ExecStart=` before pointing it at the installed

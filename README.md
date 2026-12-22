@@ -80,7 +80,7 @@ Antigravity), and runs as an unprivileged user inside the container.
 ```sh
 git clone https://github.com/lewismatt/ab-runner.git
 cd ab-runner
-cp .env.example .env   # fill in machine, team, project id, git identity
+cp .env.example .env   # fill in machine, team, project id, git identity, RUNNER_BLOB_TOKEN
 ```
 
 Then sign in (next section) and start it with `docker compose up -d`. The
@@ -89,8 +89,11 @@ runner cannot start before the board sign-in exists, so sign-ins use
 
 `compose.yaml` pulls `ghcr.io/lewismatt/ab-runner:latest` (pin a release
 with `AB_RUNNER_VERSION` in `.env`), restarts it unless stopped, publishes
-no ports — the runner only calls out — and keeps sign-ins, clones and run
-logs in one named volume, so they survive recreate and upgrade.
+no ports (including no live-view port) — the runner only calls out — and keeps
+sign-ins, clones and run logs in one named volume, so they survive recreate and
+upgrade. The image sets `RUNNER_OUTPUT=push`, so set `RUNNER_BLOB_TOKEN` to a
+private Vercel Blob read-write token (`vercel_blob_rw_...`) in `.env` before
+starting (or `RUNNER_TRANSCRIPT_DIR` when running against a local `BOARD_URL`).
 
 Sign in once, inside the container, for the board and each harness you
 enable in `RUNNER_HARNESSES`:
@@ -226,7 +229,8 @@ from the board.
 | `RUNNER_TOOLS_REPO`                          | unset (no board tools)                   | The board app's `owner/repo`: kept checked out at its newest main in `<clone>.tools`, for runs' `pnpm task` and `pnpm nit` |
 | `RUNNER_LOG_DIR`                             | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers                                                                    |
 | `RUNNER_IDLE_MINUTES`                        | `45`                                     | Minutes without output before a run is stopped                                                               |
-| `RUNNER_BLOB_TOKEN`                          | unset (logs stay local)                  | A private Vercel Blob store for finished transcripts and usage readings; without it, Sandbox time isn't recorded for Settings |
+| `RUNNER_OUTPUT`                              | `push` (Docker), `tailnet` (host)        | `push` uploads masked snapshots to the transcript store; `tailnet` serves the live view over Tailscale       |
+| `RUNNER_BLOB_TOKEN`                          | required for `push` (Docker default); optional for `tailnet` (host default) | A private Vercel Blob store for transcripts and usage readings; without it, host logs stay local and Sandbox time isn't recorded for Settings |
 | `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
 | `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
 | `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |

@@ -199,8 +199,10 @@ Defined in `@ab-runner/protocol/runs/records` and
   is one of `requested`, `queued`, `running`, `waiting`, `limited`, `finished`,
   `failed`, `stopped`, `cancelled`. Live states (`LIVE_RUN_STATES`) are
   `requested`, `queued`, `running`, `waiting`, and `limited`. A task accepts a
-  new request only when it has a key, is `ready` and unclaimed, has `review=agent`
-  at `stage=review`, and has no live run other than `queued` (`runRefusal`).
+  new request only when it has a key, is `ready` and unclaimed, has no live run
+  other than `queued`, and — if it is at `stage=review` — has `review=agent`
+  (`runRefusal`). Tasks outside `stage=review` (for example, implementation
+  tasks) are eligible regardless of `reviewPolicy`.
 - **Request reply (`kind=run`):** setting the task root `run` label alone
   **never** starts a run. The control plane must also post a reply on the task
   (or chat) thread with labels from `runRequestReply(request)`:
