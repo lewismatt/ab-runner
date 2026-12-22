@@ -294,6 +294,9 @@ export async function sweepWorktrees(
   return result
 }
 
+/** Untracked root files a review run writes as scratch (ABR-19): never kept. */
+const SCRATCH = new Set(["findings.md", "summary.md", "verdict.md"])
+
 /** Why a worktree must stay: changes not committed, or commits on no `origin` branch. */
 async function keepReason(
   path: string,
@@ -301,9 +304,7 @@ async function keepReason(
 ): Promise<{ kind: KeepReason; words: string } | null> {
   const status = await git(["-C", path, "status", "--porcelain", NO_SUBMODULES])
   if (status.code !== 0) throw new Error(`git status failed in ${path}`)
-  // Review scratch (findings/summary/verdict) is not work worth keeping a
-  // worktree for (ABR-19): ignore those untracked names at the root.
-  const SCRATCH = new Set(["findings.md", "summary.md", "verdict.md"])
+  // Review scratch is not work worth keeping a worktree for (ABR-19).
   const dirty = status.output
     .split("\n")
     .filter(
