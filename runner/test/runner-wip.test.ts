@@ -244,6 +244,50 @@ describe("the WIP limit (AB-116)", () => {
     expect(replies(t, "session")).toHaveLength(1)
   })
 
+  it("refuses a reply with a mismatched label after retrying a failed area read", async () => {
+    const w = await setup({ mode: "exit", taskLabels: { area: "ui" } })
+    const request = await requestRun(w)
+    const previous = `finished:${MACHINE}/claude:r_1111111111`
+    await w.memory.team.label(w.taskId, { set: { run: previous } })
+    vi.spyOn(w.memory.board, "openTasks").mockRejectedValueOnce(
+      new Error("board unreachable")
+    )
+    expect(await w.runner.handle(request)).toBe("held")
+    await w.runner.recheckHeld()
+    const t = await thread(w)
+    expect(w.runner.state()).toMatchObject({ held: [] })
+    expect(t.message.labels.run).toBe(previous)
+    expect(replies(t, "run-status")).toMatchObject([
+      { labels: { status: "refused", run: RUN } },
+    ])
+    expect(replies(t, "session")).toEqual([])
+  })
+
+  it("queues a reply whose label arrives just after the first queue write fails", async () => {
+    const w = await setup({ mode: "exit", taskLabels: { area: "ui" } })
+    const busy = await busyTask(w)
+    const request = await requestRun(w)
+    const label = `requested:${MACHINE}/claude:${RUN}`
+    await w.memory.team.label(w.taskId, { unset: ["run"] })
+    const { board } = w.memory
+    const labelIf = board.labelIf.bind(board)
+    vi.spyOn(board, "labelIf").mockImplementationOnce(async (...args) => {
+      const result = await labelIf(...args)
+      expect(result).toBe(false)
+      await w.memory.team.label(w.taskId, { set: { run: label } })
+      return result
+    })
+    expect(await w.runner.handle(request)).toBe("held")
+    await w.runner.recheckHeld()
+    expect(
+      replies(await thread(w), "run-status").map((r) => r.labels.status)
+    ).toEqual(["queued"])
+    await w.memory.board.claims.release(busy, "codex")
+    await w.runner.recheckHeld()
+    await w.runner.idle()
+    expect(replies(await thread(w), "session")).toHaveLength(1)
+  })
+
   it("looks at the area again when a request that waited for a slot gets one", async () => {
     const w = await setup({
       mode: "gate",

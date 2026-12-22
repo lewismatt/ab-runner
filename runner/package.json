@@ -1,6 +1,6 @@
 {
   "name": "@ab-runner/runner",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Runs coding agents for an Agent Board: on this machine, over SSH, in Docker or in a Vercel Sandbox",
   "license": "Apache-2.0",

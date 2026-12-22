@@ -18,7 +18,7 @@ import { createInterface } from "node:readline"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { supported } from "@ab-runner/protocol/runs/models"
-import { reviewRefusal } from "@ab-runner/protocol/runs/request"
+import { requestedLabel, reviewRefusal } from "@ab-runner/protocol/runs/request"
 import { buildHandoffJson } from "@ab-runner/protocol/handoff"
 import type { Task } from "@ab-runner/protocol/tasks"
 import {
@@ -200,6 +200,46 @@ export type RunInput = {
 export type RunOutcome =
   | { started: false; reason: string }
   | { started: true; session: SessionRecord; releasedByRunner: boolean }
+
+function handledRequest(thread: ThreadRead, run: string): boolean {
+  return thread.replies.some(
+    (r) =>
+      !r.deleted &&
+      r.labels?.run === run &&
+      (r.labels.kind === "session" ||
+        (r.labels.kind === "run-status" &&
+          (r.labels.status === "started" || r.labels.status === "refused")))
+  )
+}
+
+/** An unhandled request with a mismatched label must get a visible answer (ABR-22). */
+export async function refuseUnmatchedLabel(
+  board: RunnerBoard,
+  thread: ThreadRead,
+  request: RunRequest
+): Promise<RunOutcome> {
+  const current = thread.message.labels?.run
+  const label = parseRunLabel(current)
+  // A replay or a request which was cancelled/started already needs no new status.
+  if (
+    handledRequest(thread, request.run) ||
+    (label?.run === request.run && label.state !== "requested")
+  )
+    return { started: false, reason: "already handled" }
+
+  const problem = !label
+    ? current
+      ? `the task's run label \`${current.slice(0, 80)}\` isn't a run label`
+      : "the task has no run label"
+    : "the task's run label does not match this request (the reply may have arrived before the label was set, or the label has moved on)"
+  const reason = `Not started: ${problem}. The requested run label must be set before posting the request reply (this request expected \`${requestedLabel(request)}\`). If this label was written late, cancel it before retrying with a fresh run id.`
+  await board.reply(
+    thread.message.id,
+    reason,
+    runStatusLabels(request.run, "refused")
+  )
+  return { started: false, reason }
+}
 
 const labelFor = (request: RunRequest, machine: string, state: RunState) =>
   formatRunLabel({ state, machine, harness: request.harness, run: request.run })
@@ -425,12 +465,6 @@ export class Run {
     return { started: false, reason }
   }
 
-  /** Says why a request can't start. The `run` label stays: it names no run of ours. */
-  private async unstartable(reason: string): Promise<RunOutcome> {
-    await this.status("refused", reason)
-    return { started: false, reason }
-  }
-
   /** Runs it. Resolves when the run has ended and the board says so. */
   async execute(): Promise<RunOutcome> {
     const { board, machine } = this.deps
@@ -439,29 +473,9 @@ export class Run {
     // 1. The request still stands: the label names this run, and no runner started it yet.
     const thread = this.input.initialThread ?? (await board.thread(taskId))
     const current = thread.message.labels?.run
-    if (current !== this.runLabel) {
-      // A label naming some run (a newer request, a cancel) is that run's to
-      // speak for. A missing or malformed one, such as a slash where the colon
-      // goes, names no run: say why this request can't start rather than
-      // leave its author waiting on silence.
-      if (!parseRunLabel(current))
-        return this.unstartable(
-          `Not started: ${
-            current
-              ? `the task's run label \`${current.slice(0, 80)}\` isn't a run label`
-              : "the task has no run label"
-          }. Set it to \`${this.runLabel}\` (\`<state>:<machine>/<harness>:<run id>\`), then post the request.`
-        )
-      return { started: false, reason: "the run label has moved on" }
-    }
-    const statuses = thread.replies.filter(
-      (r) => r.labels?.kind === "run-status" && r.labels.run === this.id
-    )
-    if (
-      statuses.some(
-        (r) => r.labels.status === "started" || r.labels.status === "refused"
-      )
-    )
+    if (current !== this.runLabel)
+      return refuseUnmatchedLabel(board, thread, request)
+    if (handledRequest(thread, this.id))
       return { started: false, reason: "already handled" }
 
     const adapter = this.deps.adapter
