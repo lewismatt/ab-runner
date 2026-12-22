@@ -11,7 +11,8 @@
  *   from development (ground rule 4).
  * - Tests: `createMemoryRunnerBoard()` from `./testing.ts`.
  *
- * It never runs on Vercel: `createTeamHandle` refuses when `VERCEL` is set.
+ * On a Vercel Daemon, Sandbox-only mode uses the same board token as its
+ * brokered Sandbox CLI.
  */
 import type { Env } from "../exec"
 import { isLoopbackHttpUrl } from "../loopback"
@@ -35,14 +36,19 @@ export class RunnerConfigError extends Error {
 }
 
 /**
- * The SDK handle for this machine. Refuses to run on Vercel, and refuses a
+ * The SDK handle for this machine. Refuses to run on Vercel outside the
+ * explicitly configured Sandbox-only trial, and refuses a
  * `BOARD_URL` that isn't on loopback, so development never reaches the team
  * board by accident.
  */
-export function createTeamHandle(env: Env, team: string): Board {
-  if (env.VERCEL) {
+export function createTeamHandle(
+  env: Env,
+  team: string,
+  sandboxOnly = false
+): Board {
+  if (env.VERCEL && !sandboxOnly) {
     throw new RunnerConfigError(
-      "The runner never runs on Vercel (DESIGN §14.1): VERCEL is set."
+      "Vercel hosting requires explicit Sandbox-only mode."
     )
   }
   const url = env.BOARD_URL?.trim()
@@ -59,6 +65,31 @@ export function createTeamHandle(env: Env, team: string): Board {
       )
     }
     return board()
+  }
+  if (sandboxOnly) {
+    const token = env.RUNNER_SANDBOX_BOARD_TOKEN?.trim()
+    if (!token)
+      throw new RunnerConfigError(
+        "Sandbox-only mode needs RUNNER_SANDBOX_BOARD_TOKEN"
+      )
+    return board({
+      team,
+      fetch: (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input)
+        )
+        if (url.origin !== "https://api.vercel.com")
+          throw new RunnerConfigError(
+            "The Sandbox board token may only be sent to api.vercel.com"
+          )
+        const headers = new Headers(
+          init?.headers ??
+            (input instanceof Request ? input.headers : undefined)
+        )
+        headers.set("authorization", `Bearer ${token}`)
+        return fetch(input, { ...init, headers, redirect: "error" })
+      },
+    })
   }
   return board({ team })
 }

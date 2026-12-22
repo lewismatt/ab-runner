@@ -568,6 +568,26 @@ describe("a runner's Sandbox endpoint configuration (AB-152)", () => {
     expect(home.sandbox).toBeNull()
   })
 
+  it("offers only Sandbox in hosted mode and refuses incompatible settings", () => {
+    const env = { ...base, RUNNER_SANDBOX_ONLY: "on" }
+    const config = loadConfig(env)
+    expect(config.endpoints.map(declarationText)).toEqual([
+      "sandbox:push:0:150",
+    ])
+    expect(config.endpoint).toEqual(config.endpoints[0])
+    expect(config.boardCli).toEqual(["vb", "--scope", "example-team"])
+    for (const override of [
+      { RUNNER_OUTPUT: "tailnet" },
+      { RUNNER_SANDBOX: "off" },
+      { RUNNER_LISTEN: "8081", RUNNER_BOARD_ORIGIN: "https://example.com" },
+      { RUNNER_ENDPOINTS: "host@ssh", RUNNER_ENDPOINT_HOST_HOST: "agent@host" },
+    ]) {
+      expect(() => loadConfig({ ...env, ...override })).toThrow(
+        /RUNNER_SANDBOX_ONLY/
+      )
+    }
+  })
+
   it("refuses half a Codex budget, two bases, Sandbox settings without the switch, and sandbox as the machine's own", () => {
     const problems = (env: Record<string, string>) => {
       try {
@@ -705,6 +725,19 @@ describe("one runner, two endpoints (AB-152)", () => {
     expect(session.labels.status).toBe("finished")
   })
 
+  it("refuses a local request when the runner offers only Sandbox", async () => {
+    const w = await setup({
+      mode: "exit",
+      runner: { endpoints: declarations("sandbox:push:0") },
+    })
+    expect(await w.runner.handle(await requestSandboxRun(w, "home"))).toBe(
+      "refused"
+    )
+    expect(replies(await thread(w), "run-status")[0].text).toContain(
+      "offers no home endpoint"
+    )
+  })
+
   it("refuses a Sandbox request on a runner that offers no Sandbox", async () => {
     const w = await setup({ mode: "exit" })
     expect(await w.runner.handle(await requestSandboxRun(w))).toBe("refused")
@@ -714,77 +747,86 @@ describe("one runner, two endpoints (AB-152)", () => {
 })
 
 describe("a run in a Sandbox, start to finish (AB-152)", () => {
-  it("runs the CLI through the Sandbox, skips the local worktree, and records the time", async () => {
-    const opened: Parameters<SandboxHost["open"]>[0][] = []
-    let closed = 0
-    const recorded: unknown[] = []
-    const prepare = vi.fn()
-    const w = await setup({
-      mode: "exit",
-      runner: {
-        prepareWorktree: prepare,
-        endpoints: declarations("home:tailnet:0,sandbox:tailnet:0"),
-        sandbox: {
-          host: {
-            open: async (input) => {
-              opened.push(input)
-              const workspace = join(w.dir, "box")
-              const run: SandboxRun = {
-                name: "ab-run-test",
-                workspace,
-                handoffScripts: async () => false,
-                // Runs the fake CLI here, with what the real host would give the box.
-                spawn: (command, args, env) =>
-                  spawn(command, args, {
-                    env: {
-                      ...boxEnv(env, settings.brokered, settings.claudeLogin),
-                      PATH: process.env.PATH,
-                      FAKE_MODE: "exit",
-                      FAKE_STREAM: fixture("claude-stream.jsonl"),
-                      FAKE_PROMPT_OUT: join(w.dir, "prompt.json"),
-                      FAKE_ENV_OUT: join(w.dir, "env.json"),
-                    } as unknown as NodeJS.ProcessEnv,
-                    stdio: ["pipe", "pipe", "pipe"],
-                  }) as unknown as SandboxChild,
-                close: async () => {
-                  closed++
-                  return { seconds: 90, activeCpuMs: 30_000 }
-                },
-              }
-              return run
+  it.each([false, true])(
+    "runs the Sandbox CLI and skips the local worktree (Sandbox-only: %s)",
+    async (only) => {
+      const opened: Parameters<SandboxHost["open"]>[0][] = []
+      let closed = 0
+      const recorded: unknown[] = []
+      const prepare = vi.fn()
+      const w = await setup({
+        mode: "exit",
+        runner: {
+          prepareWorktree: prepare,
+          endpoints: declarations(
+            only ? "sandbox:push:0" : "home:tailnet:0,sandbox:tailnet:0"
+          ),
+          sandbox: {
+            host: {
+              open: async (input) => {
+                opened.push(input)
+                const workspace = join(w.dir, "box")
+                const run: SandboxRun = {
+                  name: "ab-run-test",
+                  workspace,
+                  handoffScripts: async () => false,
+                  // Runs the fake CLI here, with what the real host would give the box.
+                  spawn: (command, args, env) =>
+                    spawn(command, args, {
+                      env: {
+                        ...boxEnv(env, settings.brokered, settings.claudeLogin),
+                        PATH: process.env.PATH,
+                        FAKE_MODE: "exit",
+                        FAKE_STREAM: fixture("claude-stream.jsonl"),
+                        FAKE_PROMPT_OUT: join(w.dir, "prompt.json"),
+                        FAKE_ENV_OUT: join(w.dir, "env.json"),
+                      } as unknown as NodeJS.ProcessEnv,
+                      stdio: ["pipe", "pipe", "pipe"],
+                    }) as unknown as SandboxChild,
+                  close: async () => {
+                    closed++
+                    return { seconds: 90, activeCpuMs: 30_000 }
+                  },
+                }
+                return run
+              },
             },
+            recordTime: async (time) => void recorded.push(time),
           },
-          recordTime: async (time) => void recorded.push(time),
         },
-      },
-    })
-    expect(await w.runner.handle(await requestSandboxRun(w))).toBe("queued")
-    await w.runner.idle()
+      })
+      expect(
+        await w.runner.handle(
+          await (only ? requestRun(w) : requestSandboxRun(w))
+        )
+      ).toBe("queued")
+      await w.runner.idle()
 
-    expect(opened[0]).toMatchObject({
-      run: RUN,
-      machine: MACHINE,
-      repo: "example-org/demo",
-      branch: "dm-7-make-the-demo-work",
-    })
-    expect(prepare).not.toHaveBeenCalled()
-    expect(closed).toBe(1)
-    expect(recorded).toEqual([{ seconds: 90, activeCpuMs: 30_000 }])
+      expect(opened[0]).toMatchObject({
+        run: RUN,
+        machine: MACHINE,
+        repo: "example-org/demo",
+        branch: "dm-7-make-the-demo-work",
+      })
+      expect(prepare).not.toHaveBeenCalled()
+      expect(closed).toBe(1)
+      expect(recorded).toEqual([{ seconds: 90, activeCpuMs: 30_000 }])
 
-    const env = JSON.parse(readFileSync(join(w.dir, "env.json"), "utf8"))
-    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
-    expect(env.OPENAI_API_KEY).toBeUndefined()
-    expect(env.RUNNER_SECRET).toBeUndefined()
-    expect(env.GH_TOKEN).toBe(PLACEHOLDER)
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(settings.claudeLogin)
+      const env = JSON.parse(readFileSync(join(w.dir, "env.json"), "utf8"))
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined()
+      expect(env.OPENAI_API_KEY).toBeUndefined()
+      expect(env.RUNNER_SECRET).toBeUndefined()
+      expect(env.GH_TOKEN).toBe(PLACEHOLDER)
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(settings.claudeLogin)
 
-    const t = await thread(w)
-    const [started] = replies(t, "run-status")
-    expect(started.text).toContain("in a Vercel Sandbox")
-    const [session] = replies(t, "session")
-    expect(session.labels.status).toBe("finished")
-    expect(session.text).toContain("Vercel Sandbox: ran 1m, 30s active CPU.")
-  })
+      const t = await thread(w)
+      const [started] = replies(t, "run-status")
+      expect(started.text).toContain("in a Vercel Sandbox")
+      const [session] = replies(t, "session")
+      expect(session.labels.status).toBe("finished")
+      expect(session.text).toContain("Vercel Sandbox: ran 1m, 30s active CPU.")
+    }
+  )
 })
 
 describe("a run on another endpoint through its executor (AB-158)", () => {

@@ -1,7 +1,7 @@
 /**
  * `pnpm --filter @ab-runner/runner start`: the runner service. systemd runs
- * it as the agent user (`runner/systemd/ab-runner.service`); it never
- * runs on Vercel.
+ * it as the agent user (`runner/systemd/ab-runner.service`). The hosted
+ * Daemon trial runs in Sandbox-only mode.
  */
 import { createServer } from "node:http"
 import { userInfo } from "node:os"
@@ -25,6 +25,7 @@ import { claudeAdapter } from "./harness/claude"
 import { codexAdapter } from "./harness/codex"
 import { grokAdapter } from "./harness/grok"
 import { cliClaims, createTeamHandle, RunnerBoard } from "./board"
+import { CLAIM_TIMEOUT_MS } from "./board/claims"
 import { loadConfig } from "./config"
 import { machineShuttingDown } from "./shutdown"
 import { prepareTools } from "./tools"
@@ -82,10 +83,25 @@ delete process.env.LISTEN_PID
 delete process.env.LISTEN_FDS
 delete process.env.LISTEN_FDNAMES
 
-const team = createTeamHandle(process.env, config.team)
+const team = createTeamHandle(process.env, config.team, config.sandboxOnly)
 const board = new RunnerBoard(team, {
   profile: config.profile,
-  claims: cliClaims(config.boardCli),
+  claims: cliClaims(
+    config.boardCli,
+    config.sandboxOnly && !process.env.BOARD_URL
+      ? (command, args) =>
+          execFile(command, args, {
+            timeoutMs: CLAIM_TIMEOUT_MS,
+            env: {
+              // vb must use the same user token as the SDK and the Sandbox CLI.
+              VERCEL: "",
+              VERCEL_OIDC_TOKEN: "",
+              VERCEL_OIDC_TOKEN_FILE: "",
+              BOARD_TOKEN: config.sandbox!.brokered.vercel!,
+            },
+          })
+      : undefined
+  ),
 })
 
 const transcripts = new Transcripts({
@@ -130,7 +146,16 @@ const antigravity = antigravityAdapter({
   model: config.antigravityModel,
 })
 claude.models = () =>
-  claudeModels(config.claudeCommand, claude.env(probeEnv), config.claudeModel)
+  claudeModels(
+    config.claudeCommand,
+    {
+      ...claude.env(probeEnv),
+      ...(config.sandboxOnly
+        ? { CLAUDE_CODE_OAUTH_TOKEN: config.sandbox!.claudeLogin }
+        : {}),
+    },
+    config.claudeModel
+  )
 codex.models = () =>
   codexModels(config.codexCommand, codex.env(probeEnv), config.codexModel)
 antigravity.models = () =>
@@ -190,19 +215,29 @@ const runner: Runner = new Runner({
     return reserve(spendStore(config.transcripts.token), capCents, cents)
   },
   board,
-  readCodexUsage: () => readCodexUsage(config.codexCommand, probeEnv),
-  // A paid Claude endpoint has no plan limits, and the probe would bill it.
-  readClaudeUsage: config.endpoint.claudeCents
+  readCodexUsage: config.sandboxOnly
     ? undefined
-    : () => readClaudeUsage(config.claudeCommand, claude.env(probeEnv)),
-  readAntigravityUsage: () =>
-    readAntigravityUsage(config.antigravityCommand, antigravity.env(probeEnv)),
+    : () => readCodexUsage(config.codexCommand, probeEnv),
+  // A paid Claude endpoint has no plan limits, and the probe would bill it.
+  readClaudeUsage:
+    config.sandboxOnly || config.endpoint.claudeCents
+      ? undefined
+      : () => readClaudeUsage(config.claudeCommand, claude.env(probeEnv)),
+  readAntigravityUsage: config.sandboxOnly
+    ? undefined
+    : () =>
+        readAntigravityUsage(
+          config.antigravityCommand,
+          antigravity.env(probeEnv)
+        ),
   usageStore:
     config.transcripts?.kind === "blob"
       ? blobUsageStore(config.transcripts.token)
       : undefined,
   machine: config.machine,
-  adapters: [claude, codex, grokAdapter(), antigravity],
+  adapters: config.sandboxOnly
+    ? [claude, codex]
+    : [claude, codex, grokAdapter(), antigravity],
   sandbox: config.sandbox
     ? {
         host: new SandboxHost(config.sandbox),
@@ -251,7 +286,11 @@ const runner: Runner = new Runner({
     }),
   transcripts,
   // AB-116: whether a review's PR is still open, for the WIP limit.
-  prOpen: ghPrOpen(process.env),
+  prOpen: ghPrOpen(
+    config.sandboxOnly
+      ? { ...process.env, GH_TOKEN: config.sandbox!.brokered.github }
+      : process.env
+  ),
   log: (line) => console.log(line),
 })
 

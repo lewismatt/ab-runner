@@ -157,5 +157,12 @@ export function evaluateRequest(
       request,
       reason: `Not started: ${request.harness} can't run in ${context.machine}'s ${endpoint.environment} endpoint.`,
     }
-  return { kind: "accept", request, admin }
+  return {
+    kind: "accept",
+    request:
+      request.environment === undefined && endpoint.environment === "sandbox"
+        ? { ...request, environment: endpoint.environment }
+        : request,
+    admin,
+  }
 }

@@ -35,6 +35,12 @@ Then pick the endpoint mix and output mode:
 | `docker` (container on local or remote Docker) | `RUNNER_ENDPOINTS=lab@docker` (or `*<slots>`) | Container per run. Claude uses `CLAUDE_LOGIN`; Codex is always paid (`CODEX_CENTS` + `OPENAI_API_KEY` + `RUNNER_BLOB_TOKEN`). | Inherits `RUNNER_OUTPUT` |
 | `sandbox` (Vercel Sandbox) | `RUNNER_SANDBOX=on` | Fresh microVM per run with brokered tokens. Claude uses `RUNNER_SANDBOX_CLAUDE_LOGIN`; Codex is always paid (`RUNNER_SANDBOX_CODEX_CENTS` + `RUNNER_SANDBOX_OPENAI_API_KEY` + `RUNNER_BLOB_TOKEN`). | Inherits `RUNNER_OUTPUT` |
 
+For the opt-in [Daemons trial](../../docs/daemons.md), `RUNNER_SANDBOX_ONLY=on`
+requires the Sandbox endpoint, push output and no direct live-view listener or
+other endpoints. The team-board SDK and bundled `vb` use the Sandbox board
+token. Keep one daemon instance per machine name and scale to zero before
+replacing an instance. The trial configuration starts at zero instances.
+
 Output mode (`RUNNER_OUTPUT`) defaults differ by install mode:
 
 - **`push` (Docker Compose default, set in `runner/Dockerfile`):** runner
