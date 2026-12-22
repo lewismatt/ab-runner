@@ -44,7 +44,7 @@ jobs:
           docker run --rm --entrypoint sh ab-runner:ci -c '
             claude --version && codex --version && grok --version &&
             agy --version && gh --version && vercel --version &&
-            agent-browser --version && bwrap --version && git --version'
+            agent-browser --version && bwrap --version && git --version && python --version && jq --version && rg --version'
           # Usage reads need agy 1.5.22 or later (agy usage --json); the
           # image installs it unpinned, so fail loudly if it is older.
           agy_version=$(docker run --rm --entrypoint agy ab-runner:ci --version)
@@ -52,4 +52,13 @@ jobs:
           docker run --rm -e RUNNER_MACHINE=ci -e RUNNER_TEAM=your-team \
             -e RUNNER_APP_PROJECT_ID=prj_ci ab-runner:ci --check > check.txt || true
           cat check.txt
-          ! grep -F 'is missing or cannot run' check.txt
+          if grep -F 'is missing or cannot run' check.txt; then exit 1; fi
+          docker run --rm --user 12345:12345 -e HOME=/tmp/home --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && pnpm --config.verify-deps-before-run=false --dir /opt/board/runner start --check' > pkgcheck.txt 2>&1 || true
+          cat pkgcheck.txt
+          if grep -qi EACCES pkgcheck.txt; then exit 1; fi
+          grep -F 'ok       node' pkgcheck.txt
+          if grep -F 'is missing or cannot run' pkgcheck.txt; then exit 1; fi
+          docker run --rm --user 12345:12345 --entrypoint sh ab-runner:ci -c '! getent passwd 12345'
+          timeout 10 docker run --rm --user 12345:12345 -e HOME=/tmp/home -e RUNNER_MACHINE=ci -e BOARD_URL=http://127.0.0.1:9 -e RUNNER_APP_PROJECT_ID=prj_ci123 -e RUNNER_HARNESSES=codex -e RUNNER_TRANSCRIPT_DIR=/tmp/home/transcripts --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && node /opt/board/runner/src/main.mjs' > startup.txt 2>&1 || true
+          cat startup.txt
+          grep -F 'agent account not selected' startup.txt

@@ -36,8 +36,10 @@ runner is, how to install and configure it, and how a run goes.
 | `runner/src/web/` | Live-view server, authentication, artifacts and browsing files and diffs |
 | `runner/test/` | Vitest tests with fake harness CLIs (`fixtures/`) and helpers |
 | `runner/systemd/`, `runner/Dockerfile`, `runner/scripts/` | Service units, the image, the restart and package scripts |
+| `docs/interface.md` | Control-plane interface specification, trust rules, advertisement, output, and worked example |
 | `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share |
 | `skills/board-orchestrator/` | The orchestrator profile's instructions, shipped in the release |
+| `skills/wire-ab-runner/` | Generic agent skill for setting up, verifying, registering, and diagnosing the runner |
 | `install.sh`, `.github/workflows/release.yml` | Installing a release, and building one from a `v<version>` tag |
 
 ## Commands
@@ -78,6 +80,21 @@ Node 24 (`.nvmrc`) and pnpm (`packageManager` in `package.json`).
    same PR when you change a variable, an endpoint or the run flow. The design and its decisions
    are kept with the board app; when a change alters them, say so in the handoff so the
    maintainer files the paired update.
+
+## Control-plane interface and wiring
+
+Read [docs/interface.md](docs/interface.md) for the control-plane contract
+(records, ownership, trust rules, heartbeat/advertisement, output/transcripts,
+and compatibility rules) and
+[skills/wire-ab-runner/SKILL.md](skills/wire-ab-runner/SKILL.md) for setting up
+and diagnosing a runner instance.
+
+The runner is a generic component between any control plane and its endpoints:
+deployment-specific facts never enter this repository. Any PR that changes the
+control-plane interface (protocol records, trust rules, heartbeat labels,
+output/live-view routes, CLI flags, or `RUNNER_*` variables) must update
+`docs/interface.md` (and `skills/wire-ab-runner/SKILL.md` when setup changes) in
+the same PR.
 
 ## Releases
 
