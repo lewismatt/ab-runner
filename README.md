@@ -242,7 +242,11 @@ from the board.
    thread, as its production deployment, naming the machine, endpoint, harness,
    model and effort.
 2. The runner sees the request, checks it was written by the app for an admin,
-   and checks the endpoint has a free slot and offers that model.
+   and checks the endpoint has a free slot and offers that model. For a review,
+   it also checks the task's stage, review policy, latest `kind=handoff` author
+   and configured reviewers, reporting the specific failed condition if refused.
+   A person or profile that implemented outside a run can post the handoff in
+   the same way as a runner's harness.
 3. It claims the task for the harness, makes a worktree on the task's branch
    and writes a brief: the task, the latest review, how to hand off, and board
    rules for filing follow-up work. With `RUNNER_TOOLS_REPO` set, it first
