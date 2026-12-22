@@ -53,7 +53,7 @@ jobs:
             -e RUNNER_APP_PROJECT_ID=prj_ci ab-runner:ci --check > check.txt || true
           cat check.txt
           if grep -F 'is missing or cannot run' check.txt; then exit 1; fi
-          docker run --rm --user 12345:12345 -e HOME=/tmp/home --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && pnpm --config.verify-deps-before-run=false --dir /opt/board/runner start --check' > pkgcheck.txt 2>&1 || true
+          docker run --rm --user 12345:12345 -e HOME=/tmp/home -e XDG_CACHE_HOME=/tmp/home/.cache -e npm_config_cache=/tmp/home/.cache/npm -e PNPM_HOME=/tmp/home/.local/share/pnpm -e COREPACK_HOME=/tmp/home/.cache/corepack --entrypoint sh ab-runner:ci -c 'mkdir -p /tmp/home && pnpm --config.verify-deps-before-run=false --dir /opt/board/runner start --check' > pkgcheck.txt 2>&1 || true
           cat pkgcheck.txt
           if grep -qi EACCES pkgcheck.txt; then exit 1; fi
           grep -F 'ok       node' pkgcheck.txt
