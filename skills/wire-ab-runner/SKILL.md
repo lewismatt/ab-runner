@@ -66,7 +66,8 @@ Optional settings:
 
 - `RUNNER_BLOB_TOKEN` — read-write token (`vercel_blob_rw_...`) for a private
   Vercel Blob store (required for `RUNNER_OUTPUT=push`, paid Claude/Codex, and
-  recording Sandbox compute time).
+  recording Sandbox compute time). Usage readings also go there instead of on
+  the board.
 - `RUNNER_TOOLS_REPO` — control plane `owner/repo` if you want runs to keep a
   refreshed board tools checkout.
 - `RUNNER_IDLE_MINUTES` — idle timeout before stopping a run (default `45`).
@@ -81,7 +82,8 @@ Optional settings:
 The release tarball installed by `install.sh` contains the bundled runner,
 bundled board CLI, skills, `LICENSE`, and `README.md` — it does **not** include
 `runner/env.example` or `runner/systemd/ab-runner.{service,socket}`. Fetch those
-fixtures from the repository before configuring systemd:
+fixtures from the repository before configuring systemd. Run this as the service
+user (the `sudo` lines need an administrator):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh | sh
@@ -90,6 +92,16 @@ curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/runner/env
 chmod 600 ~/.config/ab-runner/env
 sudo curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/runner/systemd/ab-runner.service -o /etc/systemd/system/ab-runner.service
 sudo curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/runner/systemd/ab-runner.socket -o /etc/systemd/system/ab-runner.socket
+```
+
+The installer links `~/.local/bin/ab-runner` but does not change `PATH`. The
+systemd unit sets its own `PATH`; for the service user's shell, add it now and
+for later logins, or the `ab-runner --check` in step 4 is not found:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
+ab-runner --version
 ```
 
 Edit `~/.config/ab-runner/env` with the same `RUNNER_*` variables plus:
@@ -204,7 +216,7 @@ vercel --scope your-team board post agent-board/projects "Runner linux1" \
   --label kind=machine \
   --label machine=linux1 \
   --label slots=2
-# Optional: --label harnesses=claude,codex --label address=linux1.tailnet.ts.net
+# Optional: --label harnesses=claude,codex --label address=linux1.your-tailnet.ts.net:8443
 ```
 
 Start the runner:
@@ -213,12 +225,45 @@ Start the runner:
 # Docker:
 docker compose up -d
 # Host install:
-sudo systemctl enable --now ab-runner.service
+sudo systemctl enable --now ab-runner.socket ab-runner.service
 ```
 
 Within a minute (and every 5 minutes thereafter), confirm the runner writes
 `seen`, `free`, `runner`, `endpoint`, and `models-<harness>` labels onto the
 `kind=machine` thread. In Docker, check logs with `docker compose logs -f`.
+
+### Publish the live view (host install, `RUNNER_OUTPUT=tailnet`)
+
+Starting the service only opens the local socket `/run/ab-runner/runner.sock`,
+which nothing on the network can reach. Skip this section for `push` output.
+Otherwise the host must be joined to your tailnet with MagicDNS and HTTPS
+certificates enabled. Look at what the host already serves, then map a free
+HTTPS port to the socket:
+
+```sh
+tailscale serve status
+sudo tailscale serve --bg --https=8443 unix:/run/ab-runner/runner.sock
+```
+
+Use `serve`, never `funnel`: the runner refuses requests that arrive over the
+public internet. The mapping persists across reboots.
+
+The machine thread's `address` label must name the same host and port, without
+`https://`. Leave the port out only if you served on `443`:
+
+```sh
+vercel --scope your-team board label <machine-thread-id> \
+  address=linux1.your-tailnet.ts.net:8443
+```
+
+Check it with a read-only request from another device on the tailnet:
+
+```sh
+curl -fsS https://linux1.your-tailnet.ts.net:8443/health
+```
+
+It answers JSON with `"ok":true` and your `RUNNER_MACHINE` as `machine`. If it
+does not, see the live-view rows in step 6.
 
 To run a second runner on the same host, give it a separate directory with its
 own `.env`, distinct `RUNNER_MACHINE`, and distinct compose project name
@@ -237,4 +282,6 @@ own `.env`, distinct `RUNNER_MACHINE`, and distinct compose project name
 | Machine stays `never` or `offline` | No `kind=machine` thread matching `RUNNER_MACHINE`, or runner stopped / unable to reach the board | Confirm `machine=<RUNNER_MACHINE>` matches exactly, check runner logs for heartbeat errors, and verify board auth. |
 | `bwrap` fails inside Docker | Default Docker seccomp/AppArmor blocks user namespaces | Keep default `RUNNER_PORTABLE=on`, or opt in to the unconfined override in `compose.yaml` with `RUNNER_PORTABLE=off` only where host policy permits. |
 | Config error on `RUNNER_OUTPUT=push`, paid Claude/Codex, or `RUNNER_SANDBOX=on` | Missing `RUNNER_BLOB_TOKEN` or missing paired `*_CENTS` + API key vars | Set `RUNNER_BLOB_TOKEN` to a private Vercel Blob read-write token, and pair every paid `*_CENTS` setting with its API key variable. |
+| Live view does not connect, or `/health` fails | No `tailscale serve` mapping, or `address` names another host or port | Compare `tailscale serve status` with the `address` label, check `systemctl status ab-runner.socket`, and redo the publish step. |
+| `ab-runner: not found` on a host install | `~/.local/bin` is not on the shell's `PATH` | Add it as shown in step 2. |
 | Live view returns `403` | Request did not arrive via Tailscale proxy, or `Origin` does not match `RUNNER_BOARD_ORIGIN` | Verify `tailscale serve` points at the runner socket/loopback port, check `RUNNER_BOARD_ORIGIN` matches the exact HTTPS origin, and set `RUNNER_CONTROL_LOGIN` for `POST /runs/:id/control`. |

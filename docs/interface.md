@@ -35,7 +35,7 @@ admin lists.
 | Project | `agent-board/projects` thread root | Control plane / admin | No `kind` label; `slug`, `prefix`, `repo`, optional `name`, `review`, `intake`, `accent`, `vercelProject`; root text is agent notes | `@ab-runner/protocol/board/project` |
 | Machine settings | `agent-board/projects` thread root | Control plane / admin | `kind=machine`, `machine`, `slots`, optional `harnesses`, `address`, `default-<harness>` | `@ab-runner/protocol/runs/settings` |
 | Machine heartbeat | Same `kind=machine` thread root | Runner (conditional write) | `seen`, `free`, `runner`, `endpoint`, `models-<harness>`, `models-<harness>.<endpoint>`, `free.<endpoint>` | `@ab-runner/protocol/runs/settings`, `@ab-runner/protocol/runs/endpoints`, `@ab-runner/protocol/runs/models` |
-| Machine usage | Reply on `kind=machine` thread | Runner | Text prefix `agent-board usage v1\n` + JSON | `@ab-runner/protocol/runs/usage` |
+| Machine usage | Private store file `usage/<machine>.json`; without a store, one reply on the `kind=machine` thread | Runner | Store: JSON. Reply: text prefix `agent-board usage v1\n` + JSON | `@ab-runner/protocol/runs/usage` |
 | Permission policy | `agent-board/projects` thread root | Control plane / admin | Authored text prefix `Agent Board permission policy v1\n` + JSON | `@ab-runner/protocol/runs/policy` |
 | Agent profile | `agent-board/projects` thread root | Control plane / admin | Authored text prefix `Agent Board agent profile v1\n` + JSON | `@ab-runner/protocol/runs/profiles` |
 | Run label | Task or chat thread root | Control plane (`requested`), runner (all subsequent states) | `run=<state>:<machine>/<harness>:<run>` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
@@ -298,10 +298,21 @@ own `kind=machine` thread root conditionally (`if: { kind: "machine", machine }`
 | `models-<harness>.<endpoint>` | Encoded model catalog for an endpoint that discovers its own CLIs (such as an SSH host). |
 | `free.<endpoint>` | Free slots for endpoints that declare their own `*<slots>` limit (`0` while draining). |
 
-The runner also posts **usage snapshots** as replies on its `kind=machine`
-thread (`@ab-runner/protocol/runs/usage`) prefixed with `agent-board usage v1\n`
-followed by a JSON `UsageSnapshot` (`asOf`, `codex`, `claude`, optional
-`antigravity`, and `other: null`). Control planes check freshness with
+The runner also keeps one **usage snapshot** per machine
+(`@ab-runner/protocol/runs/usage`): a JSON `UsageSnapshot` with `asOf`, `codex`,
+`claude`, optional `antigravity`, and `other: null`. Where it lives depends on
+the runner's configuration:
+
+- **With `RUNNER_BLOB_TOKEN`:** the private store file `usage/<machine>.json`
+  (`usageKey(machine)`), overwritten with each reading. Nothing goes on the
+  board. Parse the file's JSON with `usageSnapshot(data)`.
+- **Without it:** one reply on the `kind=machine` thread, edited in place, with
+  the text prefix `agent-board usage v1\n` before the JSON. Parse it with
+  `readUsage(text)`. Older runners post a new reply for each reading, so take
+  the newest valid one.
+
+A control plane should read the store first and fall back to the thread. Both
+parsers return `null` for anything that is not a snapshot. Check freshness with
 `usageFresh(asOf, now, maxAgeMs)`.
 
 ## How output and transcripts return
@@ -358,12 +369,22 @@ those two gates, origin and auth rules differ by request type:
 | `/runs/:id` | `GET` | HTML fallback page for one run |
 | `/runs/:id/events` | `GET` | Live SSE stream of `SessionEvent` and `partial` events |
 | `/runs/:id/log` | `GET` | Saved masked local log |
-| `/runs/:id/tree`, `/file`, `/diff` | `GET` | Read-only worktree browsing inside `RUNNER_REPOS_DIR` |
-| `/runs/:id/artifacts`, `/runs/:id/artifacts/<token>/<path>` | `GET` | Output files marked by the run, gated by a capability token |
+| `/runs/:id/tree?path=<folder>` | `GET` | JSON listing of one worktree folder; no `path` lists the root |
+| `/runs/:id/file?path=<file>` | `GET` | JSON contents of one worktree file |
+| `/runs/:id/diff`, `/runs/:id/diff?path=<file>` | `GET` | JSON summary of changed files, or one changed file's patch |
+| `/runs/:id/artifacts` | `GET` | JSON index of the files the run marked as output, with their tokenized `base` path. Takes no token and follows the normal `Origin` rules above |
+| `/runs/:id/artifacts/<token>/<path>` | `GET` | One raw output file, at `base` + its path. Checks the run's token instead of `Origin` |
 | `/runs/:id/control` | `POST` | JSON `{ "action": "reply", "text": "..." }` (max 8,000 chars) or `{ "action": "stop" \| "cancel" }`. Requires `auth.user === RUNNER_CONTROL_LOGIN` and exact `Origin === RUNNER_BOARD_ORIGIN`. Returns `202` if accepted, `409` otherwise. |
 
+The worktree routes are read-only and stay inside `RUNNER_REPOS_DIR`. To show
+artifacts, fetch the index first, then load each file from the `base` it
+returns; the token changes when the runner restarts, so fetch the index again
+if a file answers `404`.
+
 Helper `runnerUrls(address, run)` in `@ab-runner/protocol/runs/request` builds
-the `health`, `events`, and `page` URLs for a machine's `address`.
+the `health`, `events`, and `page` URLs for a machine's `address`, and
+`artifactUrls(address, run)` in `@ab-runner/protocol/runs/artifacts` builds the
+artifact index and file URLs.
 
 ### Pushed and saved transcripts (`output=push` / `RUNNER_BLOB_TOKEN`)
 
@@ -421,10 +442,18 @@ CLI. It assumes:
   control plane's Vercel project principal (`RUNNER_APP_PROJECT_ID`) with the
   admin's profile instead.
 
+Save it as `control-plane.ts` in a package that has `@ab-runner/protocol`, and run
+it with Node 24 and a TypeScript loader such as `tsx`. Dispatching and reading
+the result are separate commands, so looking up a run never starts another:
+
+```sh
+npx tsx control-plane.ts dispatch <taskId>        # prints the run id
+npx tsx control-plane.ts result <taskId> <runId>  # repeat until "terminal": true
+```
+
 ```ts
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { gunzipSync } from "node:zlib"
 import {
   machineStatus,
   readMachines,
@@ -435,116 +464,115 @@ import {
   runRequestReply,
   runnerUrls,
 } from "@ab-runner/protocol/runs/request"
-import {
-  parseTranscript,
-  runHistory,
-  transcriptPath,
-} from "@ab-runner/protocol/runs/transcripts"
+import { runHistory, transcriptPath } from "@ab-runner/protocol/runs/transcripts"
 import { supported } from "@ab-runner/protocol/runs/models"
 
 const TEAM = "your-team"
-const TASK_ID = "msg_example_1"
 const MACHINE = "linux1"
 const HARNESS = "claude"
+const CHOICE = { model: "claude-sonnet-5-5", effort: "high" }
 
-function boardJson(args: string[]) {
-  const out = execFileSync("vercel", ["--scope", TEAM, "board", ...args, "--json"], {
+type Labels = Record<string, string>
+// `board read <channel> --json`: one entry per thread, its root in `message`.
+type ChannelRead = {
+  threads: { message: { id: string; labels: Labels; deleted?: boolean } }[]
+}
+// `board read <message id> --json`: one thread, with its root at the top level.
+type ThreadRead = {
+  message: { labels: Labels }
+  replies: { createdAt: string; labels: Labels; deleted?: boolean }[]
+}
+
+function board(...args: string[]): string {
+  return execFileSync("vercel", ["--scope", TEAM, "board", ...args], {
     encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
   })
-  return JSON.parse(out)
 }
 
-// 1. Discover an online machine and pick a supported model/effort.
-const registry = boardJson(["read", "agent-board/projects"]) as {
-  threads?: { message: { id: string; labels?: Record<string, string>; deleted?: boolean } }[]
-}
-const roots = (registry.threads ?? []).map((t) => t.message)
-const { machines } = readMachines(roots)
-const target = machines.find(
-  (m) => m.name === MACHINE && machineStatus(m.heartbeat) === "online"
-)
-if (!target) throw new Error(`${MACHINE} is not online`)
+function dispatch(taskId: string) {
+  // 1. Find the machine and check it offers the model and effort.
+  const registry = JSON.parse(
+    board("read", "agent-board/projects", "--limit", "500", "--json")
+  ) as ChannelRead
+  const { machines } = readMachines(registry.threads.map((t) => t.message))
+  const target = machines.find(
+    (m) => m.name === MACHINE && machineStatus(m.heartbeat) === "online"
+  )
+  if (!target) throw new Error(`${MACHINE} is not online`)
+  const models = target.catalog?.[HARNESS]
+  if (models && !supported(models, CHOICE))
+    throw new Error(`${MACHINE} does not offer the chosen model and effort`)
 
-const models = target.catalog?.[HARNESS]
-const choice = { model: "claude-sonnet-5-5", effort: "high" }
-const chosenModel = choice.model
-const chosenEffort = choice.effort
-if (models && !supported(models, choice)) {
-  throw new Error(`${chosenModel} (${chosenEffort}) is not advertised on ${MACHINE}`)
-}
+  // 2. Mint a run id, set the root `run` label, and post the `kind=run` reply.
+  const request = {
+    run: runIdFromDigest(randomBytes(8).toString("hex")),
+    machine: target.name,
+    harness: HARNESS,
+    mode: "implement" as const,
+    choice: CHOICE,
+  }
+  board("label", taskId, `run=${requestedLabel(request)}`)
+  const reply = runRequestReply(request)
+  const labels = Object.entries(reply.labels).flatMap(([k, v]) => [
+    "--label",
+    `${k}=${v}`,
+  ])
+  board("reply", taskId, reply.text, ...labels)
 
-// 2. Mint a run id, set the root `run` label, and post the `kind=run` reply.
-const run = runIdFromDigest(randomBytes(8).toString("hex"))
-const request = {
-  run,
-  machine: target.name,
-  harness: HARNESS,
-  mode: "implement" as const,
-  choice,
-}
-
-execFileSync("vercel", [
-  "--scope",
-  TEAM,
-  "board",
-  "label",
-  TASK_ID,
-  `run=${requestedLabel(request)}`,
-])
-
-const reply = runRequestReply(request)
-const labelArgs = Object.entries(reply.labels).map(([k, v]) => `${k}=${v}`)
-execFileSync("vercel", [
-  "--scope",
-  TEAM,
-  "board",
-  "reply",
-  TASK_ID,
-  reply.text,
-  ...labelArgs.flatMap((pair) => ["--label", pair]),
-])
-
-// If tailnet live view is configured, you can stream SSE immediately:
-if (target.address) {
-  console.log("Live SSE:", runnerUrls(target.address, run).events)
+  return {
+    run: request.run,
+    // With the tailnet live view configured, stream the run's events here.
+    events: target.address
+      ? runnerUrls(target.address, request.run).events
+      : null,
+  }
 }
 
-// 3. Read the result later with the original run ID (or poll until terminal).
-type ReplyRow = {
-  createdAt: string
-  deleted?: boolean
-  labels: Record<string, string>
-}
-type ThreadReadJson = {
-  thread?: { message?: { labels?: Record<string, string> } }
-  replies?: ReplyRow[]
-}
-const TERMINAL_STATES = new Set(["finished", "failed", "stopped", "cancelled"])
+// 3. Read-only: what became of one run, by the id `dispatch` printed.
+const TERMINAL = new Set(["finished", "failed", "stopped", "cancelled"])
 
-export function readRunResult(taskId: string, runId: string) {
-  const data = boardJson(["read", taskId]) as ThreadReadJson
-  const rootLabels = data.thread?.message?.labels ?? {}
-  const runs = runHistory(data.replies ?? [], rootLabels, taskId)
-  const record = runs.find((r) => r.run === runId)
-  const refused = (data.replies ?? []).some(
+function result(taskId: string, runId: string) {
+  const { message, replies } = JSON.parse(
+    board("read", taskId, "--json")
+  ) as ThreadRead
+  // The root label names only the latest run; replies keep every run.
+  const record = runHistory(replies, message.labels, taskId).find(
+    (r) => r.run === runId
+  )
+  const refused = replies.some(
     (r) =>
       !r.deleted &&
       r.labels.kind === "run-status" &&
       r.labels.run === runId &&
       r.labels.status === "refused"
   )
-  return { record, refused, terminal: refused || (record ? TERMINAL_STATES.has(record.state) : false) }
+  return {
+    run: runId,
+    state: refused ? "refused" : (record?.state ?? "unknown"),
+    terminal: refused || (record !== undefined && TERMINAL.has(record.state)),
+    exit: record?.exit ?? null,
+    // Set once the upload has landed: the file's path in your private store.
+    transcript: record?.transcript ? transcriptPath(taskId, runId) : null,
+  }
 }
 
-// Do not call readRunResult immediately after dispatch expecting the finished run;
-// run it later in a separate command taking the original run ID, or poll:
-console.log("Dispatched run:", run, "— inspect later with readRunResult(TASK_ID, run)")
-
-// 4. Once terminal and uploaded, fetch and parse the transcript JSONL from your store:
-// const gzBytes = await fetchFromYourStore(transcriptPath(TASK_ID, run))
-// const { events, skipped } = parseTranscript(gunzipSync(gzBytes).toString("utf8"), run)
-// console.log(`Parsed ${events.length} events (${skipped} skipped)`)
+const [command, taskId, runId] = process.argv.slice(2)
+if (command === "dispatch" && taskId && !runId)
+  console.log(JSON.stringify(dispatch(taskId)))
+else if (command === "result" && taskId && runId)
+  console.log(JSON.stringify(result(taskId, runId)))
+else {
+  console.error("Usage: dispatch <taskId> | result <taskId> <runId>")
+  process.exitCode = 2
+}
 ```
+
+The root label can turn terminal shortly before the `kind=session` reply lands,
+so `exit` and `transcript` may still be `null` on the first terminal result. Once
+`transcript` is set, fetch that file from your store, gunzip it, and pass the
+text to `parseTranscript(text, runId)` from
+`@ab-runner/protocol/runs/transcripts`.
 
 For production control planes, wrap step 2 in an authenticated server action
 running under `RUNNER_APP_PROJECT_ID`, and check `runRefusal(task)` from
