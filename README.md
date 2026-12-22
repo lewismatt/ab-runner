@@ -92,7 +92,7 @@ with `AB_RUNNER_VERSION` in `.env`), restarts it unless stopped, publishes
 no ports — the runner only calls out — and keeps sign-ins, clones and run
 logs in one named volume, so they survive recreate and upgrade. The image also
 carries `python3`, `jq`, `ripgrep`, `unzip` and `tini` (as PID 1, reaping
-orphaned processes), and points the npm, pnpm and corepack caches at the home
+orphaned processes), and points the npm/pnpm/corepack caches at the home
 volume so tools never write under the root-owned `/opt/board`. The image sets
 `RUNNER_OUTPUT=push`, so set `RUNNER_BLOB_TOKEN` to a
 private Vercel Blob read-write token (`vercel_blob_rw_...`) in `.env` before
