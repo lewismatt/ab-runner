@@ -140,8 +140,8 @@ export function runFacts(context: PromptContext, review = false): string {
     `- **Push to:** ${push}`,
     `- **Ports:** ${ports}`,
     `- **ME:** \`${h}\`. Pass \`--as ${h}\` on every board write.`,
-    `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(h)}\` (works from any folder) instead of retrying.`,
-    "- **Browser:** no saved signed-in state ships with a run; don't restore or wait on one (ABR-20).",
+    `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(h)}\` instead of retrying.`,
+    "- **Browser:** no saved login; don't restore/wait: dev sign-in or unverified.",
     `- Nobody watches this terminal. A run silent for ${context.idleMinutes} min is stopped; stopping without finishing releases the task.`,
   ].join("\n")
 }

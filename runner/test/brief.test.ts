@@ -92,6 +92,15 @@ describe("the brief's tool check (AB-137)", () => {
   })
 })
 
+describe("the brief's browser fact (ABR-20)", () => {
+  it("tells implementers and reviewers not to wait on a saved login", () => {
+    for (const review of [false, true])
+      expect(runFacts(context, review)).toContain(
+        "**Browser:** no saved login; don't restore/wait: dev sign-in or unverified."
+      )
+  })
+})
+
 describe("the run brief", () => {
   boardTest("implement: lean, ordered, no setup", async ({ team }) => {
     const id = await minimal(team)
