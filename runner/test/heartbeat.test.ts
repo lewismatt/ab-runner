@@ -2,13 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { machineStatus, parseMachine } from "@ab-runner/protocol/runs/settings"
 import {
   createMemoryRunnerBoard,
   type MemoryRunnerBoard,
 } from "../src/board/testing"
 import { claudeAdapter } from "../src/harness/claude"
+import { HeartbeatScheduler } from "../src/heartbeat"
+import type { RunnerRegistry } from "../src/registry"
 import { DEFAULT_HEARTBEAT_MS, Runner, RUNNER_VERSION } from "../src/runner"
 
 const fixture = (name: string) =>
@@ -296,5 +298,53 @@ describe("machine heartbeat on agent-board/projects (§14.9, AC 5)", () => {
     writeFileSync(join(w.dir, "gate"), "")
     await draining
     expect(await free()).toBe(0)
+  })
+})
+
+describe("review scan from a heartbeat", () => {
+  it("uses the settings in force after model discovery", async () => {
+    const settings = (enabled: boolean) =>
+      ({ reviews: { enabled } }) as RunnerRegistry
+    let registry = settings(true)
+    const scanReviews = vi.fn(async () => {})
+    const memory = createMemoryRunnerBoard(`runner-${MACHINE}`)
+    const scheduler = new HeartbeatScheduler({
+      board: memory.board,
+      machine: MACHINE,
+      version: RUNNER_VERSION,
+      adapters: [
+        {
+          ...claudeAdapter(),
+          // Automatic reviews are turned off while the CLI is still answering.
+          models: async () => {
+            registry = settings(false)
+            return {}
+          },
+        },
+      ],
+      reconcileMs: 60_000,
+      now: () => new Date(),
+      log: () => {},
+      signal: new AbortController().signal,
+      getRegistry: () => registry,
+      refreshRegistry: async () => registry,
+      ensureRegistry: async () => registry,
+      enabledHarnesses: () => ["claude"],
+      isFeedLive: () => false,
+      isDraining: () => false,
+      freeSlots: () => 1,
+      laneFree: () => ({}),
+      endpointsForHeartbeat: () => undefined,
+      shouldScanReviews: () => true,
+      isReviewStale: () => true,
+      scanReviews,
+    })
+
+    scheduler.beat()
+    await scheduler.idle()
+    await memory.close()
+
+    expect(registry.reviews.enabled).toBe(false)
+    expect(scanReviews).not.toHaveBeenCalled()
   })
 })
