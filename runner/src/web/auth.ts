@@ -14,6 +14,9 @@
  *      full-socket state (`ESTABLISHED`, `FIN_WAIT1`, `FIN_WAIT2` — never
  *      `TIME_WAIT` or `NEW_SYN_RECV`, whose kernel mini-sockets report UID 0)
  *      and is owned by UID 0 (`tailscaled`).
+ *    - On a Unix socket the runner makes itself (the container install,
+ *      ABR-28), the kernel's record of who connected must say UID 0
+ *      (`unix-peer.ts`); every run shares the socket's owner.
  * 2. The request arrived over the private tailnet (`tailscale serve`), never
  *    public Tailscale Funnel (`Tailscale-Funnel-Request` is rejected with 403).
  *    Any device on the owner's tailnet (including tagged nodes without
@@ -33,6 +36,7 @@ import type { IncomingHttpHeaders, IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
 import { readFileSync } from "node:fs"
 import { isLoopbackHttpUrl } from "../loopback"
+import { recordedPeerUid } from "./unix-peer"
 
 /** `127.0.0.1` in `/proc/net/tcp` little-endian hex (`0x7f000001` -> `0100007F`). */
 const IPV4_LOOPBACK_HEX = "0100007F"
@@ -119,11 +123,16 @@ export type ProxyCheck = (req: IncomingMessage) => boolean
  *   (only root / `tailscaled` can connect; confirms no remote IP address).
  * - `"tcp"`: IPv4 loopback (`127.0.0.1`), verifying via `/proc/net/tcp` that
  *   the peer socket belongs to UID 0 (`tailscaled`).
+ * - `"unix"`: the runner's own socket, where the kernel's peer credentials,
+ *   read when the connection was accepted, must say UID 0.
  */
-export function defaultProxyCheck(mode: "systemd" | "tcp"): ProxyCheck {
+export function defaultProxyCheck(
+  mode: "systemd" | "tcp" | "unix"
+): ProxyCheck {
   if (mode === "systemd") {
     return (req) => req.socket.remoteAddress === undefined
   }
+  if (mode === "unix") return (req) => recordedPeerUid(req.socket) === 0
   return (req) => linuxLoopbackPeerUid(req.socket) === 0
 }
 

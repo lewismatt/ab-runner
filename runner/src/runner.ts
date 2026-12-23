@@ -66,6 +66,8 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   endpoint?: import("@ab-runner/protocol/runs/endpoints").Endpoint
   /** Every endpoint this runner offers, its own first (AB-152); unset, `endpoint` alone. */
   endpoints?: import("@ab-runner/protocol/runs/endpoints").Endpoint[]
+  /** Its web server answers beside push output, so the heartbeat says so (`files=on`, ABR-28). */
+  servesFiles?: boolean
   adapters: readonly HarnessAdapter[]
   /**
    * Adapters for endpoints away from this machine (AB-158): the CLIs by their
@@ -240,6 +242,7 @@ export class Runner {
       laneFree: () => this.slots.laneFree(),
       endpointsForHeartbeat: () =>
         options.endpoint ? this.endpoints : undefined,
+      servesFiles: options.servesFiles ?? false,
       shouldScanReviews: (feedLive, reconcileMs) =>
         this.autoReview.shouldScan(feedLive, reconcileMs),
       isReviewStale: (reconcileMs) => this.autoReview.isStale(reconcileMs),

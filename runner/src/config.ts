@@ -23,7 +23,7 @@ import {
 import { localCli } from "./board/cli"
 import type { Env } from "./exec"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, normalize } from "node:path"
 import { HARNESS_NAME, MACHINE_NAME } from "@ab-runner/protocol/runs/records"
 import { TEAM_SLUG } from "@ab-runner/protocol/runs/profiles"
 import { parseBoardOrigin } from "./web/auth"
@@ -37,6 +37,8 @@ function setting(value: string | undefined): string | undefined {
 export type RunnerListenTarget =
   | { kind: "systemd"; fd: number }
   | { kind: "tcp"; host: "127.0.0.1"; port: number }
+  /** A socket the runner makes itself, for a container's host to open (ABR-28). */
+  | { kind: "unix"; path: string }
 
 export type RunnerWebConfig = {
   listen: RunnerListenTarget
@@ -100,6 +102,8 @@ export class ConfigError extends Error {
 
 const PROJECT_ID = /^prj_[A-Za-z0-9]+$/
 const SD_LISTEN_FDS_START = 3
+/** The kernel's limit on a socket's path (`sun_path`, with its final NUL). */
+const MAX_SOCKET_PATH = 107
 
 function parseListenTarget(
   env: Env,
@@ -128,6 +132,20 @@ function parseListenTarget(
     return port >= 1 && port <= 65535 ? port : null
   }
 
+  if (raw.startsWith("unix:")) {
+    const path = raw.slice("unix:".length)
+    if (
+      path === normalize(path) &&
+      /^\/[^\s]*[^\s/]$/.test(path) &&
+      Buffer.byteLength(path) <= MAX_SOCKET_PATH
+    )
+      return { kind: "unix", path }
+    problems.push(
+      `RUNNER_LISTEN: unix: needs an absolute socket path of at most ${MAX_SOCKET_PATH} bytes, without .. or spaces`
+    )
+    return null
+  }
+
   if (/^\d+$/.test(raw)) {
     const port = parsePort(raw)
     if (port !== null) return { kind: "tcp", host: "127.0.0.1", port }
@@ -143,7 +161,7 @@ function parseListenTarget(
   }
 
   problems.push(
-    "RUNNER_LISTEN must be a localhost port (127.0.0.1:<port> or <port>) or off, never a network address"
+    "RUNNER_LISTEN must be a localhost port (127.0.0.1:<port> or <port>), unix:<path> or off, never a network address"
   )
   return null
 }
@@ -167,7 +185,11 @@ export function boardCommand(env: Env, team: string): string[] {
   return cli.includes("--scope") ? cli : [...cli, "--scope", team]
 }
 
-export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
+export function loadConfig(
+  env: Env,
+  pid: number = process.pid,
+  uid: number | undefined = process.getuid?.()
+): RunnerConfig {
   const problems: string[] = []
   const machine = env.RUNNER_MACHINE?.trim() ?? ""
   if (!MACHINE_NAME.test(machine))
@@ -301,6 +323,17 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     )
       problems.push(
         "RUNNER_SANDBOX_ONLY=on needs RUNNER_SANDBOX=on, RUNNER_OUTPUT=push, no live-view listener, no remote endpoints and no local paid Claude"
+      )
+  }
+  if (listen?.kind === "unix") {
+    // It answers only root, which must not be the user that runs run as.
+    if (uid === 0)
+      problems.push(
+        "RUNNER_LISTEN=unix: needs a runner that isn't root: as root, every run could pose as Tailscale (set AB_RUNNER_UID to another user)"
+      )
+    if (endpoint.output !== "push")
+      problems.push(
+        "RUNNER_LISTEN=unix: serves files beside push output: set RUNNER_OUTPUT=push"
       )
   }
   if (endpoint.output === "push" && !blobToken && !transcriptDir)

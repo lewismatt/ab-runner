@@ -327,6 +327,7 @@ own `kind=machine` thread root conditionally (`if: { kind: "machine", machine }`
 | `free` | Currently free slots on the machine (`0` while draining on shutdown). |
 | `runner` | Runner package version (for example, `0.1.1`). |
 | `endpoint` | Comma-separated endpoint declarations (`declarationsText`). |
+| `files` | `on` when the runner answers its file, diff and artifact routes at the machine's `address` although its output is `push`. Otherwise absent: a `tailnet` machine serves them anyway, and a `push` machine doesn't. Read it with `servesFiles(machine)` (`@ab-runner/protocol/runs/settings`). It never changes where output comes from. |
 | `models-<harness>` | Encoded model catalog for each enabled harness on the runner's main machine. |
 | `models-<harness>.<endpoint>` | Encoded model catalog for an endpoint that discovers its own CLIs (such as an SSH host). |
 | `free.<endpoint>` | Free slots for endpoints that declare their own `*<slots>` limit (`0` while draining). |
@@ -363,12 +364,16 @@ Streaming text deltas (`PartialMessage`) are sent live only as SSE `partial`
 events and are never written to saved logs; the final `message` event replaces
 them.
 
-### Live view (`output=tailnet`)
+### Live view and files (`output=tailnet`, or `files=on`)
 
-When enabled (via systemd socket activation on `/run/ab-runner/runner.sock` or
-`RUNNER_LISTEN=127.0.0.1:<port>`), the runner serves HTTP behind
-`tailscale serve`. Every request must first pass the proxy and tailnet gates
-(`authorizeTailnet`: arrived from `tailscaled` / UID 0, and never over public
+When enabled (via systemd socket activation on `/run/ab-runner/runner.sock`,
+`RUNNER_LISTEN=127.0.0.1:<port>` or `RUNNER_LISTEN=unix:<path>`), the runner
+serves HTTP behind `tailscale serve`. With `unix:<path>`, the container
+install's own socket, output stays `push`, the heartbeat carries `files=on`,
+and the server is read-only (every `POST` gets `405`). Every request must first
+pass the proxy and tailnet gates (`authorizeTailnet`: arrived from `tailscaled`
+/ UID 0, which on a `unix:<path>` socket is the kernel's record of who
+connected, and never over public
 Tailscale Funnel — `Tailscale-Funnel-Request` is rejected with `403`). Beyond
 those two gates, origin and auth rules differ by request type:
 

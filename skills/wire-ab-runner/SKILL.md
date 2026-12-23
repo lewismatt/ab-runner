@@ -52,7 +52,8 @@ Output mode (`RUNNER_OUTPUT`) defaults differ by install mode:
   running. Requires `RUNNER_BLOB_TOKEN` (or `RUNNER_TRANSCRIPT_DIR` when
   running against a local `BOARD_URL`); without a transcript store, startup
   fails with `Push output needs a transcript store`. The shipped `compose.yaml`
-  publishes no live-view port.
+  publishes no live-view port. Files, diffs and artifacts are a separate choice
+  ([Serve files from the container](#serve-files-from-the-container-optional)).
 - **`tailnet` (host install default when `RUNNER_OUTPUT` is unset):** live SSE
   stream and read-only file/diff browsing over Tailscale only, via
   `runner/systemd/ab-runner.socket` and `tailscale serve`. Requires
@@ -262,7 +263,8 @@ Within a minute (and every 5 minutes thereafter), confirm the runner writes
 ### Publish the live view (host install, `RUNNER_OUTPUT=tailnet`)
 
 Starting the service only opens the local socket `/run/ab-runner/runner.sock`,
-which nothing on the network can reach. Skip this section for `push` output.
+which nothing on the network can reach. Skip this section for `push` output;
+in Docker, see [the next one](#serve-files-from-the-container-optional).
 Otherwise the host must be joined to your tailnet with MagicDNS and HTTPS
 certificates enabled. Look at what the host already serves, then map a free
 HTTPS port to the socket:
@@ -288,6 +290,19 @@ Check it with a read-only request from another device on the tailnet:
 ```sh
 curl -fsS https://linux1.your-tailnet.ts.net:8443/health
 ```
+
+### Serve files from the container (optional)
+
+In Docker the runner can answer for files, diffs and artifacts, read-only, while
+output stays `push`. Set `RUNNER_LISTEN=unix:/home/agent/.local/state/ab-runner/web.sock`
+and `RUNNER_BOARD_ORIGIN` in `.env`, recreate the container, and map a Tailscale
+port to the socket's path on the host, as
+[docs/install.md](../../docs/install.md#files-and-diffs-from-the-container) shows.
+Then set the machine's `address` as above. The `--check` line `files` says
+whether the runner is serving them, and the machine thread gets `files=on`.
+
+Never publish a port for this, mount the volume into a container that runs as
+root, or run the runner as root: the socket answers whoever is root.
 
 It answers JSON with `"ok":true` and your `RUNNER_MACHINE` as `machine`. If it
 does not, see the live-view rows in step 6.

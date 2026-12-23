@@ -14,7 +14,7 @@ import type {
   ClaudeUsage,
   CodexUsage,
 } from "@ab-runner/protocol/runs/usage"
-import type { RunnerBoard } from "./board"
+import { isBoardError, type RunnerBoard } from "./board"
 import type { HarnessAdapter } from "./harness/types"
 import { maskText } from "./mask"
 import type { RunnerRegistry } from "./registry"
@@ -57,6 +57,7 @@ export type HeartbeatOptions = {
   freeSlots: () => number
   laneFree: () => Record<string, number>
   endpointsForHeartbeat: () => Endpoint[] | undefined
+  servesFiles?: boolean
   shouldScanReviews: (feedLive: boolean, reconcileMs: number) => boolean
   isReviewStale: (reconcileMs: number) => boolean
   scanReviews: (
@@ -80,6 +81,8 @@ export class HeartbeatScheduler {
   private heartbeatRefresh = false
   private heartbeatScanReviews = false
   private heartbeatRunning = false
+  /** A `files=on` from an earlier setting was taken off; once is enough (ABR-28). */
+  private filesCleared = false
   private heartbeatWork: Promise<void> = Promise.resolve()
   private catalog: Catalog = {}
   /** Catalogs of endpoints with CLIs of their own, by endpoint name (AB-158). */
@@ -304,38 +307,56 @@ export class HeartbeatScheduler {
         const thread = this.options.getRegistry()?.machineThread
         if (!thread) continue
         await this.usage.initialize()
-        await this.options.board
-          .heartbeat(thread.id, thread.name, {
-            seen: this.options.now().toISOString(),
-            free: this.options.isDraining() ? 0 : this.options.freeSlots(),
-            runner: this.options.version,
-            endpoints: this.options.endpointsForHeartbeat(),
-            // An adapter that is not enabled, or whose discovery found
-            // nothing, encodes to "": the board refuses an empty label
-            // value, which would fail the whole heartbeat (AB-123).
-            models: {
-              ...Object.fromEntries(
-                Object.entries(this.catalog).flatMap(([h, m]) => {
+        const beat: Parameters<RunnerBoard["heartbeat"]>[2] = {
+          seen: this.options.now().toISOString(),
+          free: this.options.isDraining() ? 0 : this.options.freeSlots(),
+          runner: this.options.version,
+          endpoints: this.options.endpointsForHeartbeat(),
+          files:
+            this.options.servesFiles || (this.filesCleared ? undefined : false),
+          // An adapter that is not enabled, or whose discovery found
+          // nothing, encodes to "": the board refuses an empty label
+          // value, which would fail the whole heartbeat (AB-123).
+          models: {
+            ...Object.fromEntries(
+              Object.entries(this.catalog).flatMap(([h, m]) => {
+                const encoded = encodeModels(m)
+                return encoded ? [["models-" + h, encoded]] : []
+              })
+            ),
+            // An endpoint's own catalog and free slots (AB-158): `models-<harness>.<endpoint>`, `free.<endpoint>`.
+            ...Object.fromEntries(
+              Object.entries(this.endpointCatalogs).flatMap(([name, c]) =>
+                Object.entries(c).flatMap(([h, m]) => {
                   const encoded = encodeModels(m)
-                  return encoded ? [["models-" + h, encoded]] : []
+                  return encoded ? [[`models-${h}.${name}`, encoded]] : []
                 })
-              ),
-              // An endpoint's own catalog and free slots (AB-158): `models-<harness>.<endpoint>`, `free.<endpoint>`.
-              ...Object.fromEntries(
-                Object.entries(this.endpointCatalogs).flatMap(([name, c]) =>
-                  Object.entries(c).flatMap(([h, m]) => {
-                    const encoded = encodeModels(m)
-                    return encoded ? [[`models-${h}.${name}`, encoded]] : []
-                  })
-                )
-              ),
-              ...Object.fromEntries(
-                Object.entries(this.options.laneFree()).map(([name, n]) => [
-                  `free.${name}`,
-                  String(this.options.isDraining() ? 0 : n),
-                ])
-              ),
-            },
+              )
+            ),
+            ...Object.fromEntries(
+              Object.entries(this.options.laneFree()).map(([name, n]) => [
+                `free.${name}`,
+                String(this.options.isDraining() ? 0 : n),
+              ])
+            ),
+          },
+        }
+        await this.options.board
+          .heartbeat(thread.id, thread.name, beat)
+          .catch((error) => {
+            // `files` is the one label the machine can do without (ABR-28).
+            if (!beat.files || !isBoardError(error, "too_many_labels"))
+              throw error
+            this.options.log(
+              "the machine's thread has no room for files=on, so the board app won't offer its files; clear a default model in Settings"
+            )
+            return this.options.board.heartbeat(thread.id, thread.name, {
+              ...beat,
+              files: undefined,
+            })
+          })
+          .then((written) => {
+            if (written) this.filesCleared = true
           })
           .catch((error) =>
             this.options.log(`machine heartbeat failed: ${String(error)}`)

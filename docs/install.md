@@ -60,6 +60,64 @@ drains: the runner starts no new run and exits once the runs going have
 ended, and `compose.yaml` gives that a long grace period before Docker
 kills it.
 
+## Files and diffs from the container
+
+With push output, the board app shows a run's output but can't open its files,
+diffs or artifacts, because those stay on the machine. To let your tailnet
+devices read them, give the runner a Unix socket in its home volume and point
+the host's Tailscale at it. It is off until you do. Output stays `push`, and no
+port is published.
+
+1. Add these to `.env`, with your board app's exact origin:
+
+   ```sh
+   RUNNER_LISTEN=unix:/home/agent/.local/state/ab-runner/web.sock
+   RUNNER_BOARD_ORIGIN=https://board.example.com
+   ```
+
+2. Recreate the container. The runs going finish first:
+
+   ```sh
+   docker compose up -d
+   ```
+
+3. Find the socket on the host, and map a free HTTPS port to it. If a port
+   still points at an earlier install's socket, use that port here:
+
+   ```sh
+   HOME_VOLUME=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/home/agent"}}{{.Source}}{{end}}{{end}}' "$(docker compose ps -q ab-runner)")
+   sudo tailscale serve --bg --https=8443 "unix:$HOME_VOLUME/.local/state/ab-runner/web.sock"
+   ```
+
+4. In the board app's Settings, set the machine's address to that host and port,
+   such as `linux1.your-tailnet.ts.net:8443`.
+
+5. Check both ends, the second from another device on the tailnet:
+
+   ```sh
+   docker compose run --rm ab-runner --check
+   curl -fsS https://linux1.your-tailnet.ts.net:8443/health
+   ```
+
+The mapping survives restarts, upgrades and reboots. Make it again only if the
+volume is replaced. To turn files off, remove the two settings, recreate the
+container and run `sudo tailscale serve --https=8443 off`.
+
+**Who can read them.** The runner asks the kernel which user opened each
+connection, and answers only root, which on the host is Tailscale. A run in the
+container can open the socket but is refused, since nothing there can become
+root; so is another container, unless you mount the volume into one that runs
+as root. Nothing listens on the network. Use `serve`, never `funnel`: requests
+from the public internet are refused too. Files and diffs are masked, and the
+server is read-only: it takes no replies, Stop or Cancel. As runs share the
+runner's user, a hostile run could replace the socket and answer in the
+runner's place, as it could already change the files themselves.
+
+This needs Docker Engine on Linux with its usual user mapping. With rootless
+Docker or `userns-remap` the host's root isn't the container's, so everyone is
+refused. The runner itself must not run as root (`AB_RUNNER_UID=0`): it won't
+start with a socket then.
+
 ## A second runner on the same host
 
 Nothing in the compose setup assumes it is the only runner on the machine.

@@ -3,7 +3,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { machineStatus, parseMachine } from "@ab-runner/protocol/runs/settings"
+import { BoardError } from "@vercel/board"
+import {
+  machineStatus,
+  parseMachine,
+  servesFiles,
+} from "@ab-runner/protocol/runs/settings"
 import {
   createMemoryRunnerBoard,
   type MemoryRunnerBoard,
@@ -298,6 +303,120 @@ describe("machine heartbeat on agent-board/projects (§14.9, AC 5)", () => {
     writeFileSync(join(w.dir, "gate"), "")
     await draining
     expect(await free()).toBe(0)
+  })
+})
+
+describe("files=on in the heartbeat (ABR-28)", () => {
+  async function beatWith(
+    servesFiles: boolean,
+    labels: Record<string, string> = {}
+  ) {
+    const memory = createMemoryRunnerBoard(`runner-${MACHINE}`)
+    const thread = await memory.team.post("agent-board/projects", {
+      text: "Added linux1",
+      labels: { kind: "machine", machine: MACHINE, slots: "2", ...labels },
+    })
+    const registry = {
+      machineThread: { id: thread.id, name: MACHINE },
+      reviews: { enabled: false },
+    } as RunnerRegistry
+    const heartbeat = memory.board.heartbeat.bind(memory.board)
+    let full = false
+    memory.board.heartbeat = async (id, machine, beat) => {
+      if (full && beat.files)
+        throw new BoardError("too_many_labels", "16 labels at most", 400)
+      return heartbeat(id, machine, beat)
+    }
+    const logged: string[] = []
+    const scheduler = new HeartbeatScheduler({
+      board: memory.board,
+      machine: MACHINE,
+      version: RUNNER_VERSION,
+      adapters: [],
+      reconcileMs: 60_000,
+      now: () => new Date(),
+      log: (line) => logged.push(line),
+      signal: new AbortController().signal,
+      getRegistry: () => registry,
+      refreshRegistry: async () => registry,
+      ensureRegistry: async () => registry,
+      enabledHarnesses: () => [],
+      isFeedLive: () => false,
+      isDraining: () => false,
+      freeSlots: () => 1,
+      laneFree: () => ({}),
+      endpointsForHeartbeat: () => [
+        { environment: "home", output: "push", claudeCents: 0 },
+      ],
+      servesFiles,
+      shouldScanReviews: () => false,
+      isReviewStale: () => false,
+      scanReviews: async () => {},
+    })
+    return {
+      logged,
+      fill: () => (full = true),
+      beat: async () => {
+        scheduler.beat()
+        await scheduler.idle()
+        const { labels: now } = (await memory.team.thread(thread.id)).message
+        const parsed = parseMachine(now, thread.id)
+        if (!parsed.ok) throw new Error(parsed.problems.join("; "))
+        return { labels: now, machine: parsed.machine }
+      },
+      close: () => memory.close(),
+    }
+  }
+  const address = "linux1.tail1234.ts.net:8443"
+
+  it("tells the app that a push machine serves files", async () => {
+    const w = await beatWith(true, { address })
+    const { labels, machine } = await w.beat()
+    await w.close()
+    expect(labels.files).toBe("on")
+    // The endpoint label is what older apps read, and it says what it did.
+    expect(labels.endpoint).toBe("home:push:0")
+    expect(servesFiles(machine)).toBe(true)
+  })
+
+  it("adds nothing without the setting, and clears a label left behind", async () => {
+    const w = await beatWith(false, { address, files: "on" })
+    const { labels, machine } = await w.beat()
+    await w.close()
+    expect(labels).not.toHaveProperty("files")
+    expect(servesFiles(machine)).toBe(false)
+  })
+
+  it("keeps the machine online when its thread has no room for the label", async () => {
+    const w = await beatWith(true)
+    w.fill()
+    const { labels } = await w.beat()
+    await w.close()
+    expect(labels.seen).toBeDefined()
+    expect(labels).not.toHaveProperty("files")
+    expect(w.logged).toEqual([expect.stringContaining("no room for files=on")])
+  })
+
+  it("reads older machines as before", () => {
+    const at = (endpoint: string | undefined, more = {}) => {
+      const parsed = parseMachine(
+        {
+          kind: "machine",
+          machine: MACHINE,
+          address,
+          ...(endpoint ? { endpoint } : {}),
+          ...more,
+        },
+        "msg_1"
+      )
+      if (!parsed.ok) throw new Error(parsed.problems.join("; "))
+      return servesFiles(parsed.machine)
+    }
+    expect(at(undefined)).toBe(true)
+    expect(at("home:tailnet:0")).toBe(true)
+    expect(at("home:push:0")).toBe(false)
+    expect(at("home:push:0", { files: "on" })).toBe(true)
+    expect(at("home:push:0", { files: "on", address: undefined })).toBe(false)
   })
 })
 

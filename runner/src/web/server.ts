@@ -7,7 +7,8 @@
  * the files it marked as output (`GET /runs/:id/artifacts`, and each file at
  * `/runs/:id/artifacts/<token>/<path>`, AB-72).
  *
- * Bound only to systemd's root-owned `0600` Unix socket or `127.0.0.1`,
+ * Bound only to systemd's root-owned `0600` Unix socket, `127.0.0.1`, or a
+ * Unix socket of the runner's own that answers only root (ABR-28, read-only),
  * published to the tailnet with `tailscale serve`. Every request must pass
  * `authorizeRequest` (Tailscale proxy check + board origin / CORS rules, D48);
  * replies, Stop and Cancel also need the owner's login (D53). Anything else
@@ -62,6 +63,7 @@ import {
   worktreeExists,
 } from "./files"
 import { renderIndexPage, renderRunPage } from "./pages"
+import { listenUnix } from "./unix-peer"
 
 export type RunnerStateSnapshot = {
   slots: number
@@ -78,6 +80,8 @@ export type RunnerServerOptions = {
   reposDir: string
   boardOrigin: string
   state: () => RunnerStateSnapshot
+  /** Never take a reply, Stop or Cancel, whoever sends it (ABR-28). */
+  readOnly?: boolean
   controlLogin?: string
   control?: (id: string, input: Control) => boolean
   activeLog: (runId: string) => SessionLog | null
@@ -355,7 +359,7 @@ export function createRunnerHttpServer(
     }
 
     const method = req.method ?? "GET"
-    if (method === "POST") {
+    if (method === "POST" && !options.readOnly) {
       const match = /^\/runs\/(r_[0-9a-f]{10})\/control$/.exec(req.url ?? "")
       if (
         !auth.user ||
@@ -393,7 +397,12 @@ export function createRunnerHttpServer(
         res,
         405,
         { error: "method_not_allowed" },
-        { ...auth.headers, allow: "GET, HEAD, POST, OPTIONS" }
+        {
+          ...auth.headers,
+          allow: options.readOnly
+            ? "GET, HEAD, OPTIONS"
+            : "GET, HEAD, POST, OPTIONS",
+        }
       )
       return
     }
@@ -721,7 +730,7 @@ export function createRunnerHttpServer(
   }
 }
 
-/** Starts the runner web server on the configured systemd socket or loopback port. */
+/** Starts the runner web server on the configured systemd socket, loopback port or own socket. */
 export async function startRunnerServer(
   target: RunnerListenTarget,
   options: RunnerServerOptions
@@ -731,6 +740,18 @@ export async function startRunnerServer(
     ...options,
     isProxy,
   })
+
+  if (target.kind === "unix") {
+    const listener = await listenUnix(server, target.path)
+    return {
+      server,
+      port: null,
+      close: () => {
+        closeStreams()
+        return listener.close()
+      },
+    }
+  }
 
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => {
