@@ -19,6 +19,7 @@ import {
   handoffFields,
   handoffTemplate,
 } from "@ab-runner/protocol/handoff/template"
+import { TEAM_SLUG } from "@ab-runner/protocol/runs/profiles"
 import { mapTask } from "@ab-runner/protocol/tasks/map"
 import type { Task } from "@ab-runner/protocol/tasks"
 import type { ThreadRead } from "./board"
@@ -26,6 +27,8 @@ import type { RegistryProject } from "./registry"
 
 export type PromptContext = {
   harness: string
+  /** The runner is in portable mode, so the check's fixes are the container's (ABR-29). */
+  portable?: boolean
   /** The board's Vercel team (decision AB-153). */
   team: string
   machine: string
@@ -113,13 +116,29 @@ const SAFE_NAME = /^[a-z][a-z0-9-]*$/
 /** The runner's own package: a run may be in another project's worktree, which hasn't got it. */
 const RUNNER_DIR = join(import.meta.dirname, "..")
 
-/** The tool check (AB-137) as a run can call it from any worktree, for its own harness. */
-export function checkCommand(harness: string, dir = RUNNER_DIR): string {
+/**
+ * The tool check (AB-137) as a run can call it from any worktree, for its own
+ * harness. A run's environment has no `RUNNER_*` variables, so the command
+ * sets the ones the check needs: without the team it can't tell whether the
+ * board CLI is signed in (ABR-29).
+ */
+export function checkCommand(
+  {
+    harness,
+    team,
+    portable,
+  }: Pick<PromptContext, "harness" | "team" | "portable">,
+  dir = RUNNER_DIR
+): string {
   const path = /^[\w@%+=:,./-]+$/.test(dir)
     ? dir
     : `'${dir.replaceAll("'", `'\\''`)}'`
   const only = SAFE_NAME.test(harness) ? ` --harnesses ${harness}` : ""
-  return `pnpm --config.verify-deps-before-run=false --dir ${path} start --check${only}`
+  const env = [
+    ...(TEAM_SLUG.test(team) ? [`RUNNER_TEAM=${team} `] : []),
+    ...(portable ? ["RUNNER_PORTABLE=on "] : []),
+  ].join("")
+  return `${env}pnpm --config.verify-deps-before-run=false --dir ${path} start --check${only}`
 }
 
 /** The run's facts: who, where, which branch and ports, and what the runner does. */
@@ -144,7 +163,7 @@ export function runFacts(
     `- **Push to:** ${push}`,
     `- **Ports:** ${ports}`,
     `- **ME:** \`${h}\`. Pass \`--as ${h}\` on every board write.`,
-    `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(h, runnerDir)}\` instead of retrying.`,
+    `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(context, runnerDir)}\` instead of retrying.`,
     "- **Browser:** no saved login; don't restore/wait: dev sign-in or unverified.",
     `- Nobody watches this terminal. A run silent for ${context.idleMinutes} min is stopped; stopping without finishing releases the task.`,
   ].join("\n")
@@ -396,6 +415,8 @@ export function buildRunPrompt(
     ["Task id", t.id],
     ["Review policy", `review=${t.reviewPolicy}`],
     ["PR", t.pr],
+    // The exact syntax: a review once guessed a `--channel` option (ABR-29).
+    ["Thread", `\`vercel --scope ${context.team} board read ${t.id}\``],
   ].flatMap(([k, v]) => (v ? [`- **${k}:** ${oneLine(v)}`] : []))
   const criteria = t.acceptanceCriteria.length
     ? `### Acceptance criteria\n\n${t.acceptanceCriteria

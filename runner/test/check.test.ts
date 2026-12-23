@@ -22,7 +22,10 @@ const okDeps = {
 
 describe("checkEnvironment (AB-137)", () => {
   it("reports every standard tool ok when installed and signed in", async () => {
-    const report = await checkEnvironment({ HOME: "/home/agent" }, okDeps)
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
+      okDeps
+    )
     expect(report.ok).toBe(true)
     const names = report.results.map((r) => r.name)
     for (const expected of [
@@ -50,7 +53,11 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("checks grok only when RUNNER_HARNESSES enables it", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent", RUNNER_HARNESSES: "claude,grok" },
+      {
+        HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
+        RUNNER_HARNESSES: "claude,grok",
+      },
       okDeps
     )
     expect(report.ok).toBe(true)
@@ -66,7 +73,10 @@ describe("checkEnvironment (AB-137)", () => {
       succeeds: async (cmd: string) =>
         !["codex", "agy", "/usr/bin/bwrap"].includes(cmd),
     }
-    const report = await checkEnvironment({ HOME: "/home/agent" }, onlyClaude)
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
+      onlyClaude
+    )
     expect(report.ok).toBe(true)
     const byName = Object.fromEntries(report.results.map((r) => [r.name, r]))
     expect(byName.claude?.required).toBe(true)
@@ -79,7 +89,11 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("requires the harnesses it is given over RUNNER_HARNESSES", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent", RUNNER_HARNESSES: "claude" },
+      {
+        HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
+        RUNNER_HARNESSES: "claude",
+      },
       {
         ...okDeps,
         harnesses: ["codex"],
@@ -122,7 +136,7 @@ describe("checkEnvironment (AB-137)", () => {
       return code === 0
     }
     const report = await checkEnvironment(
-      { HOME: "/home/agent" },
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
       { ...okDeps, succeeds }
     )
     const node = report.results.find((r) => r.name === "node")
@@ -133,7 +147,11 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("keeps bwrap optional when only unboxed claude is enabled", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent", RUNNER_HARNESSES: "claude" },
+      {
+        HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
+        RUNNER_HARNESSES: "claude",
+      },
       {
         ...okDeps,
         succeeds: async (cmd) => cmd !== "/usr/bin/bwrap",
@@ -147,7 +165,11 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("fails when bwrap is missing for boxed harnesses", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent", RUNNER_HARNESSES: "codex" },
+      {
+        HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
+        RUNNER_HARNESSES: "codex",
+      },
       {
         ...okDeps,
         succeeds: async (cmd) => cmd !== "/usr/bin/bwrap",
@@ -161,7 +183,7 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("keeps docker optional when the daemon is unavailable (D43)", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent" },
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
       {
         ...okDeps,
         succeeds: async (cmd, args) =>
@@ -176,7 +198,7 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("reports missing global git identity with the exact fix", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent" },
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
       {
         ...okDeps,
         succeeds: async (cmd, args) =>
@@ -191,7 +213,7 @@ describe("checkEnvironment (AB-137)", () => {
 
   it("reports missing Chrome when agent-browser binary exists alone", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent" },
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
       {
         ...okDeps,
         exists: () => false,
@@ -209,6 +231,7 @@ describe("checkEnvironment (AB-137)", () => {
     const report = await checkEnvironment(
       {
         HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
         VERCEL_AUTOMATION_BYPASS_SECRET: secret,
       },
       okDeps
@@ -218,6 +241,36 @@ describe("checkEnvironment (AB-137)", () => {
     expect(text).toContain("d20-bypass")
     expect(text).toContain("VERCEL_AUTOMATION_BYPASS_SECRET")
     expect(text).not.toContain(secret)
+  })
+
+  it("says the team is missing, not the sign-in, when RUNNER_TEAM is unset (ABR-29)", async () => {
+    const calls: string[] = []
+    const deps = {
+      ...okDeps,
+      succeeds: async (bin: string, args: string[]) => {
+        calls.push([bin, ...args].join(" "))
+        return true
+      },
+    }
+    const at = async (env: Record<string, string>) =>
+      (
+        await checkEnvironment({ HOME: "/home/agent", ...env }, deps)
+      ).results.find((r) => r.name === "board")!
+    const unset = await at({})
+    expect(unset.status).toBe("missing")
+    expect(unset.message).toContain("RUNNER_TEAM is not set")
+    expect(`${unset.message} ${unset.fix}`).not.toMatch(
+      /signed in|vercel login/
+    )
+    expect(calls.join("\n")).not.toContain("<team>")
+
+    expect((await at({ RUNNER_TEAM: "example-team" })).status).toBe("ok")
+    expect(calls).toContain("vercel --scope example-team board whoami")
+    // A local board has no team, and a CLI can name its own scope.
+    expect((await at({ BOARD_URL: "http://127.0.0.1:4100" })).status).toBe("ok")
+    expect(
+      (await at({ RUNNER_BOARD_CLI: "vb --scope example-team" })).status
+    ).toBe("ok")
   })
 
   it("reports the right fix on broken PATH and signed-out auth without leaking output", async () => {
@@ -245,6 +298,7 @@ exit 1
       const report = await checkEnvironment({
         PATH: dir,
         HOME: dir,
+        RUNNER_TEAM: "example-team",
         GH_DEBUG: "api",
         RUNNER_BLOB_TOKEN: "vercel_blob_rw_secret",
         RUNNER_HARNESSES: "claude,codex,antigravity",
@@ -275,7 +329,10 @@ exit 1
 describe("the runner's own checkout (decision AB-139)", () => {
   it("passes outside RUNNER_REPOS_DIR and fails, with the fix, inside it", async () => {
     const at = (checkout: string, env: Record<string, string> = {}) =>
-      checkEnvironment({ HOME: "/home/agent", ...env }, { ...okDeps, checkout })
+      checkEnvironment(
+        { HOME: "/home/agent", RUNNER_TEAM: "example-team", ...env },
+        { ...okDeps, checkout }
+      )
     const outside = await at("/home/agent/ab-runner")
     expect(outside.ok).toBe(true)
     expect(outside.results.find((r) => r.name === "checkout")?.status).toBe(
@@ -320,7 +377,11 @@ describe("Sandbox time recording (ABR-03)", () => {
 
   it("--check reports the warning without failing, and stays quiet otherwise", async () => {
     const warned = await checkEnvironment(
-      { HOME: "/home/agent", RUNNER_SANDBOX: "on" },
+      {
+        HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
+        RUNNER_SANDBOX: "on",
+      },
       okDeps
     )
     expect(warned.ok).toBe(true)
@@ -333,6 +394,7 @@ describe("Sandbox time recording (ABR-03)", () => {
     const recorded = await checkEnvironment(
       {
         HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
         RUNNER_SANDBOX: "on",
         RUNNER_BLOB_TOKEN: "vercel_blob_rw_secret",
       },
@@ -345,7 +407,10 @@ describe("Sandbox time recording (ABR-03)", () => {
       "vercel_blob_rw_secret"
     )
 
-    const off = await checkEnvironment({ HOME: "/home/agent" }, okDeps)
+    const off = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
+      okDeps
+    )
     expect(off.results.map((r) => r.name)).not.toContain("sandbox-time")
   })
 })
@@ -355,6 +420,7 @@ describe("portable (container) fix text (ABR-10)", () => {
     const report = await checkEnvironment(
       {
         HOME: "/home/agent",
+        RUNNER_TEAM: "example-team",
         RUNNER_PORTABLE: "on",
         RUNNER_HARNESSES: "claude,codex,grok,antigravity",
       },
@@ -389,7 +455,7 @@ describe("portable (container) fix text (ABR-10)", () => {
 
   it("keeps the host fixes outside portable mode", async () => {
     const report = await checkEnvironment(
-      { HOME: "/home/agent" },
+      { HOME: "/home/agent", RUNNER_TEAM: "example-team" },
       { ...okDeps, succeeds: async () => false, exists: () => false }
     )
     const fixes = report.results.map((r) => r.fix ?? "").join("\n")
