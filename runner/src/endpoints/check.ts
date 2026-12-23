@@ -41,7 +41,7 @@ export async function checkEndpoints(
           lines.length > 0
             ? `RUNNER_ENDPOINTS is set but invalid:${lines.map((l) => `\n  ${l.replace(/^- /, "")}`).join("")}`
             : "RUNNER_ENDPOINTS is set, but the runner's configuration is invalid.",
-        fix: "Fix the settings named above in the runner's environment file (runner/README.md).",
+        fix: "Fix the settings named above in the runner's environment file (docs/configuration.md).",
       },
     ]
   }

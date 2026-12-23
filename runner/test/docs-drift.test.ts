@@ -14,6 +14,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 const ROOT = resolve(import.meta.dirname, "../..")
 
 const DOC_FILES = [
+  "docs/install.md",
+  "docs/configuration.md",
+  "docs/runs.md",
+  "docs/daemons.md",
   "docs/interface.md",
   "skills/wire-ab-runner/SKILL.md",
   "README.md",
@@ -135,6 +139,9 @@ describe("docs drift checks", () => {
       "docs/interface.md",
       "skills/wire-ab-runner/SKILL.md",
       "README.md",
+      "docs/install.md",
+      "docs/configuration.md",
+      "docs/runs.md",
       "runner/env.example",
     ]) {
       const content = readRepoFile(relPath)
@@ -150,6 +157,21 @@ describe("docs drift checks", () => {
       }
     }
     expect(missing).toEqual([])
+  })
+
+  it("documents every RUNNER_* variable the runner reads", () => {
+    const read = new Set(
+      [
+        ...runnerSourceText().matchAll(
+          /(?:\benv\.|\b(?:value|need)\(\s*")(RUNNER_[A-Z0-9_]+)\b/g
+        ),
+      ].map((match) => match[1]!)
+    )
+    expect(read.size).toBeGreaterThan(30)
+    const documented = new Set(
+      readRepoFile("docs/configuration.md").match(RUNNER_ENV_RE)
+    )
+    expect([...read].filter((name) => !documented.has(name))).toEqual([])
   })
 
   it("resolves every @ab-runner/protocol subpath cited in docs", () => {
