@@ -281,9 +281,11 @@ export class HeartbeatScheduler {
             )
         }
         if (this.options.signal.aborted) break
+        const discovering = this.options.getRegistry()
+        if (discovering && (shouldRefresh || !this.hasCatalog))
+          await this.discover(discovering)
+        // Read again: the settings can change while the harness CLIs answer.
         const registry = this.options.getRegistry()
-        if (registry && (shouldRefresh || !this.hasCatalog))
-          await this.discover(registry)
         const reconcileMs = this.options.reconcileMs
         const reviewsStale = this.options.isReviewStale(reconcileMs)
         if (

@@ -82,15 +82,12 @@ export class AutoReviewer {
     return !feedLive || this.reviewsDirty || this.isStale(reconcileMs)
   }
 
-  /** Resolves the board-issued message id for an in-flight automatic reply, if any. */
-  async automaticReplyId(
-    runId: string | undefined
-  ): Promise<{ hadPosting: boolean; replyId: string | undefined }> {
-    const posting = runId ? this.automaticReplies.get(runId) : undefined
-    return {
-      hadPosting: Boolean(posting),
-      replyId: posting ? (await posting).id : undefined,
-    }
+  /**
+   * The automatic reply still being posted for this run, if any. Returned
+   * without awaiting, so a caller with none does not yield.
+   */
+  pendingReply(runId: string | undefined): Promise<MessageView> | undefined {
+    return runId ? this.automaticReplies.get(runId) : undefined
   }
 
   /**

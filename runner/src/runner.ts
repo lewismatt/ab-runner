@@ -328,10 +328,9 @@ export class Runner {
     if (!registry || this.draining || (runId && this.handled.has(runId)))
       return "ignored"
 
-    const { hadPosting, replyId: automaticReplyId } =
-      await this.autoReview.automaticReplyId(runId)
-    if (hadPosting && (this.draining || this.handled.has(runId!)))
-      return "ignored"
+    const posting = this.autoReview.pendingReply(runId)
+    const automaticReplyId = posting ? (await posting).id : undefined
+    if (posting && (this.draining || this.handled.has(runId!))) return "ignored"
     const verdict = evaluateRequest(message, {
       automaticReplyId,
       machine: this.options.machine,
