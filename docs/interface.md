@@ -127,6 +127,9 @@ Constraints and semantics:
 - `RUNNER_SANDBOX_ONLY=on` requires `RUNNER_SANDBOX=on`, `RUNNER_OUTPUT=push`,
   no live-view listener, no SSH or Docker endpoints and no local paid Claude.
   Its sole declaration is `sandbox:push:0` (with optional paid Codex cents).
+  There, an unset `RUNNER_SANDBOX_TOKEN` means the Daemon project's own identity
+  makes the Sandboxes, and an unset `RUNNER_BLOB_TOKEN` falls back to the
+  connected store's `BLOB_READ_WRITE_TOKEN`.
   This also permits the hosted Vercel Daemon trial. On a team board both the
   SDK and bundled `vb` claims CLI authenticate with `RUNNER_SANDBOX_BOARD_TOKEN`
   so their principal matches the Sandbox CLI. The SDK sends this token only

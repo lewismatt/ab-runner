@@ -249,7 +249,7 @@ from the board.
 | `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
 | `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
 | `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |
-| `RUNNER_SANDBOX_ONLY`                        | unset                                    | `on` restricts dispatch to the Sandbox endpoint, with push output and the live-view listener disabled |
+| `RUNNER_SANDBOX_ONLY`                        | unset                                    | `on` restricts dispatch to the Sandbox endpoint, with push output and the live-view listener disabled; on a Vercel Daemon the project's identity and connected Blob store can replace `RUNNER_SANDBOX_TOKEN` and `RUNNER_BLOB_TOKEN` |
 | `RUNNER_SANDBOX_TEAM_ID`, `..._PROJECT_ID`   | unset (no Sandbox)                       | Where Vercel Sandbox runs are billed                                                                         |
 
 ## How a run goes
