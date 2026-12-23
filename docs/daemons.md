@@ -1,9 +1,47 @@
 # Vercel Daemons trial (ABR-02)
 
-Status (2026-12-22): prepared for an approval-gated trial. Cloud deployment,
-actual billing, cloud dispatch, pushed live output and platform SIGTERM have
-yet to be measured. The default deployment remains the existing Docker or
-host installation.
+Status (2026-12-23): trial run and taken down. A run started from the board
+app was hosted end to end, with no other runner involved. An ordinary stop is
+clean; a stop during a run is not (see [Results](#results-2026-12-23)). The
+default deployment remains the existing Docker or host installation.
+
+## Results (2026-12-23)
+
+One 1 GiB instance in `iad1`, up for about 14 minutes across three starts.
+
+| What | Measured |
+| --- | --- |
+| First image build and deploy | 4.5 minutes; about 1.5 minutes with the build cache |
+| Scale to one until the first heartbeat | 9 and 11 seconds |
+| Run request to "Started" in a Sandbox | 4 seconds |
+| Run request to the agent's answer (its work included a 45 second sleep) | 55 seconds |
+| Sandbox used by that run | 4 GiB for 467 seconds, 13.7 seconds of active CPU |
+| Stop with no run going | `SIGTERM` arrived within 3 seconds and the instance exited at once |
+| Rollout by scaling to zero, deploying and scaling to one | no dispatch for 1 minute 42 seconds |
+
+**Stop with a run going.** The run was waiting for input. The drain ended after
+45 seconds as configured, but the 15 seconds left were not enough to end the
+CLI in the Sandbox (it gets 10 seconds before it is killed), save and settle.
+The instance exited with the run still `waiting`. A replacement settled it as
+stopped 4 seconds after it started. Two things stayed behind: the task's
+claim, which only its lease would have ended, and the Sandbox, which would
+have billed until its 30 minute timeout.
+
+**Cost.** Memory for the time it was up comes to under one cent. Vercel shows
+no per-Daemon CPU metric and had no billing data for the day yet, so idle CPU
+is still an estimate (below).
+
+**Credentials.** Three were entered by hand as sensitive variables: the board
+token, the GitHub token and the Claude login. The Blob token came from
+connecting the store, and Sandboxes were made with the project's own identity.
+
+**Found and fixed on the way.** Vercel refuses an empty output directory. A
+Sandbox run that named a model was refused, because the Sandbox's adapters had
+no model list. `tini` needs `-s`, since it isn't PID 1 on a Daemon.
+
+**Not tested live.** Refusing a request for a local endpoint (covered by unit
+tests), how soon the board app shows the pushed output, and a run that pushes
+to GitHub.
 
 ## Configuration
 
@@ -13,7 +51,7 @@ Daemon in `iad1` with 1 GiB memory, a loopback liveness probe and 75 seconds
 termination grace. Its configured instance count is **zero**. The operator
 must approve both a paid instance and storage of the credentials before
 linking a dedicated project, adding secrets or deploying it. The dedicated
-project has an empty static output directory. Keep its production deployments
+project publishes one placeholder file, since Vercel refuses an empty output. Keep its production deployments
 separate from the board app's deployments.
 
 The command fixes `RUNNER_SANDBOX_ONLY=on`, `RUNNER_SANDBOX=on`,
@@ -114,20 +152,7 @@ credentials in image layers, committed `.env` files, CLI arguments or logs.
 See [configuration](https://vercel.com/docs/daemons/config-reference) and
 [limits and pricing](https://vercel.com/docs/daemons/limits).
 
-## Pre-deployment verification
-
-- The package builds and focused tests cover configuration, board SDK token
-  handling, request routing, mocked Sandbox execution and local-worktree
-  exclusion, masked push snapshots, recovery, draining, and heartbeat.
-- Docker is unavailable in the preparation environment. A packaged-process
-  smoke against a local board could not seed the test registry, so actual
-  process-level health and SIGTERM timing remain unverified. The environment
-  check reported an unconfigured board CLI for its default team. The live
-  team board was reachable through the explicitly scoped CLI.
-- The checked-in configuration uses the existing Dockerfile. CI builds the
-  image; the first Vercel build and instance start await approval.
-
-## What breaks and preliminary recommendation
+## What breaks, and the recommendation
 
 - No direct SSE, partial text, file/diff browsing, or interactive controls on
   the pushed path. The board app can poll complete masked events from Blob.
@@ -138,11 +163,13 @@ See [configuration](https://vercel.com/docs/daemons/config-reference) and
 - The machine name is a single-process identity. A rollout or host move
   that overlaps instances can incorrectly recover live runs; safe unattended
   rollout would need ownership/fencing across generations.
-- Sign-ins and the live deployment's authorization, model discovery, health,
-  cleanup and billing are pending real validation. The normal host `--check`
-  expects local harness sign-ins, so it is not a Daemon readiness check.
+- A stop during a run leaves the claim and the Sandbox behind, as measured.
+- The normal host `--check` expects local harness sign-ins, so it is not a
+  Daemon readiness check.
 
-Recommendation before the live results: keep the trial opt-in, and keep the
-existing control plane as the default. Decide keep/drop for the optional
-Daemon after real idle cost, dispatch and restart measurements. The paired
-Agent Board task records the final decision and updates DESIGN §14.
+**Recommendation: keep it opt-in, and don't leave one running yet.** It does
+what it is for: a run needs no machine at home. Before one is left on, give
+settlement more time than 15 seconds (Vercel allows up to an hour of
+termination grace), and have a replacement release the claim and stop the
+Sandbox of a run it settles. Keep the Docker or host installation as the
+default.
