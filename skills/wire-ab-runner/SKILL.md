@@ -10,8 +10,9 @@ control plane (a web board, a CLI, or a custom interface) using only this
 repository. It assumes no existing deployment or private documentation.
 
 For the wire protocol, record ownership, trust rules, and a worked control-plane
-example, read [docs/interface.md](../../docs/interface.md). For overview and
-install commands, read [README.md](../../README.md).
+example, read [docs/interface.md](../../docs/interface.md). For
+install commands, read [docs/install.md](../../docs/install.md), and for every
+variable, [docs/configuration.md](../../docs/configuration.md).
 
 ## 1. Choose an install mode and endpoint mix
 

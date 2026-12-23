@@ -1,7 +1,7 @@
 # AGENTS.md
 
 How coding agents (and people) work in this repository. The [README](README.md) says what the
-runner is, how to install and configure it, and how a run goes.
+runner is and links the docs.
 
 ## Before you change anything
 
@@ -36,6 +36,8 @@ runner is, how to install and configure it, and how a run goes.
 | `runner/src/web/` | Live-view server, authentication, artifacts and browsing files and diffs |
 | `runner/test/` | Vitest tests with fake harness CLIs (`fixtures/`) and helpers |
 | `runner/systemd/`, `runner/Dockerfile`, `runner/scripts/` | Service units, the image, the restart and package scripts |
+| `docs/install.md`, `docs/configuration.md`, `docs/runs.md` | Installing the runner, its variables, and how a run goes |
+| `docs/daemons.md`, `vercel.json` | The opt-in Vercel Daemons host and its trial results |
 | `docs/interface.md` | Control-plane interface specification, trust rules, advertisement, output, and worked example |
 | `packages/protocol/` | `@ab-runner/protocol`: the records the board app and the runner share |
 | `skills/board-orchestrator/` | The orchestrator profile's instructions, shipped in the release |
@@ -76,7 +78,7 @@ Node 24 (`.nvmrc`) and pnpm (`packageManager` in `package.json`).
 5. **Keep the boundaries.** Don't widen what a harness box can reach, what goes into a Vercel
    Sandbox or Docker container, the transcript masking, or the listeners (loopback and tailnet
    only), as a side effect. A change to any of them is the task itself, said in its title.
-6. **Behaviour changes are documented.** Update the README's tables and "How a run goes" in the
+6. **Behaviour changes are documented.** Update `docs/configuration.md` and `docs/runs.md` in the
    same PR when you change a variable, an endpoint or the run flow. The design and its decisions
    are kept with the board app; when a change alters them, say so in the handoff so the
    maintainer files the paired update.
