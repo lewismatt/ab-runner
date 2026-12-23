@@ -116,8 +116,7 @@ used for the brokered agent CLI. With the Blob store connected, claims go
 through the SDK too, and each claim's proof is saved in the store for a
 replacement. Without a Blob store the runner falls back to the bundled `vb`
 CLI for claims, with the same token, and a replacement can't release them.
-A project principal would
-change claim ownership and automatic review authorization. Token renewal,
+A project principal would change claim ownership and automatic review authorization. Token renewal,
 permission to act as the user, and revocation are operator concerns. Sandbox
 creation uses the project's own identity unless a Sandbox token is set. Blob
 access uses the connected store's token, which the runner drops from its
@@ -190,6 +189,6 @@ See [configuration](https://vercel.com/docs/daemons/config-reference) and
 **Recommendation: keep it opt-in, and don't leave one running yet.** It does
 what it is for: a run needs no machine at home. The longer settling time and
 the replacement's cleanup have only been tested with fakes, so before one is
-left on, repeat step 4 on a Daemon: stop it during a run, once with
-time to settle and once with a grace too short for that, and check that the claim and the Sandbox are gone.
-Keep the Docker or host installation as the default.
+left on, repeat step 4 on a Daemon: stop it during a run, once with time to
+settle and once with a grace too short for that, and check that the claim and
+the Sandbox are gone. Keep the Docker or host installation as the default.
