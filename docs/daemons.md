@@ -57,8 +57,8 @@ approved account/project identifiers and credentials.
 | --- | --- |
 | `RUNNER_MACHINE`, `RUNNER_TEAM`, `RUNNER_APP_PROJECT_ID` | Machine identity, board team and trusted board app principal |
 | `RUNNER_HARNESSES` | `claude` for the subscription trial |
-| `RUNNER_BLOB_TOKEN` | Private session Blob store read/write token shared with the board app |
-| `RUNNER_SANDBOX_TEAM_ID`, `RUNNER_SANDBOX_PROJECT_ID`, `RUNNER_SANDBOX_TOKEN` | Sandbox creation scope and credential |
+| `BLOB_READ_WRITE_TOKEN` | Set by Vercel when the private session Blob store is connected to the project; `RUNNER_BLOB_TOKEN` overrides it |
+| `RUNNER_SANDBOX_TEAM_ID`, `RUNNER_SANDBOX_PROJECT_ID` | Where Sandboxes are made: the trial project itself. The Daemon's own rotating project identity makes them, so `RUNNER_SANDBOX_TOKEN` is needed only for another project |
 | `RUNNER_SANDBOX_BOARD_TOKEN` | Board SDK, `vb` claims and brokered Sandbox board CLI, using the same Vercel user |
 | `RUNNER_SANDBOX_GITHUB_TOKEN` | Repository-scoped GitHub token, host PR checks and brokered git/gh in the box |
 | `RUNNER_SANDBOX_GIT_EMAIL`, `RUNNER_SANDBOX_GIT_NAME` | Commit identity |
@@ -70,8 +70,9 @@ token file, but the board SDK and claims CLI in this mode explicitly use the
 same user token used for the brokered agent CLI. A project principal would
 change claim ownership and automatic review authorization. Token renewal,
 permission to act as the user, and revocation are operator concerns. Sandbox
-creation currently uses the explicit Sandbox token. Blob access uses its
-store token. GitHub, Vercel and paid model tokens are held by the Daemon and
+creation uses the project's own identity unless a Sandbox token is set. Blob
+access uses the connected store's token, which the runner drops from its
+environment once read. GitHub, Vercel and paid model tokens are held by the Daemon and
 added by the existing Sandbox firewall broker; the Claude login itself enters
 the Sandbox. The Daemon uses the Claude login for model discovery. Local usage
 probes are disabled for this mode. See [the credential model](interface.md).

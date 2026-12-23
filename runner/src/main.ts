@@ -82,6 +82,8 @@ else if (!existsSync("/usr/bin/bwrap"))
 delete process.env.LISTEN_PID
 delete process.env.LISTEN_FDS
 delete process.env.LISTEN_FDNAMES
+// The config holds it now; no probe or CLI needs the store's token (ABR-02).
+delete process.env.BLOB_READ_WRITE_TOKEN
 
 const team = createTeamHandle(process.env, config.team, config.sandboxOnly)
 const board = new RunnerBoard(team, {

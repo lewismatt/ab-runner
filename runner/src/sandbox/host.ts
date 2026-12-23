@@ -25,10 +25,13 @@ export type SandboxSettings = {
    */
   snapshot?: string
   image?: string
-  /** The Vercel team and project the Sandboxes belong to, and the token that makes them. */
+  /**
+   * The Vercel team and project the Sandboxes belong to, and the token that
+   * makes them. Without a token the SDK uses the Daemon's own project identity.
+   */
   teamId: string
   projectId: string
-  token: string
+  token?: string
   vcpus: number
   /** The longest a Sandbox may live; the plan's own maximum may be lower. */
   maxMinutes: number
@@ -146,9 +149,15 @@ export function realCreateBox(settings: SandboxSettings): CreateBox {
       resources: { vcpus: params.vcpus },
       networkPolicy: params.networkPolicy,
       tags: params.tags,
-      teamId: settings.teamId,
-      projectId: settings.projectId,
-      token: settings.token,
+      // The SDK takes all three or none; with none it reads the rotating
+      // project identity that Vercel gives a Daemon.
+      ...(settings.token
+        ? {
+            teamId: settings.teamId,
+            projectId: settings.projectId,
+            token: settings.token,
+          }
+        : {}),
     })) as unknown as Box
 }
 

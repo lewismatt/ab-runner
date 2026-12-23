@@ -221,7 +221,14 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     )
   }
 
-  const blobToken = env.RUNNER_BLOB_TOKEN?.trim() ?? ""
+  // On a hosted Daemon, the variable Vercel sets when a Blob store is connected
+  // to the project stands in, so nobody copies the store's token (ABR-02).
+  const blobToken =
+    env.RUNNER_BLOB_TOKEN?.trim() ||
+    (env.RUNNER_SANDBOX_ONLY?.trim() === "on"
+      ? env.BLOB_READ_WRITE_TOKEN?.trim()
+      : "") ||
+    ""
   const transcriptDir = env.RUNNER_TRANSCRIPT_DIR?.trim() ?? ""
   if (blobToken && !/^vercel_blob_rw_[A-Za-z0-9_]+$/.test(blobToken))
     problems.push(
@@ -415,7 +422,21 @@ function sandboxSettings(
     )
   const teamId = need("RUNNER_SANDBOX_TEAM_ID", /^team_[A-Za-z0-9]+$/)
   const projectId = need("RUNNER_SANDBOX_PROJECT_ID", /^prj_[A-Za-z0-9]+$/)
-  const token = need("RUNNER_SANDBOX_TOKEN")
+  // A hosted Daemon has its project's own rotating identity, which can make
+  // Sandboxes in that project, so it needs no Sandbox token (ABR-02).
+  const ownIdentity =
+    env.RUNNER_SANDBOX_ONLY?.trim() === "on" &&
+    Boolean(value("VERCEL_OIDC_TOKEN_FILE") || value("VERCEL_OIDC_TOKEN")) &&
+    !value("RUNNER_SANDBOX_TOKEN")
+  if (
+    ownIdentity &&
+    value("VERCEL_PROJECT_ID") &&
+    value("VERCEL_PROJECT_ID") !== projectId
+  )
+    problems.push(
+      "Without RUNNER_SANDBOX_TOKEN, RUNNER_SANDBOX_PROJECT_ID must be the Daemon's own project"
+    )
+  const token = ownIdentity ? undefined : need("RUNNER_SANDBOX_TOKEN")
   const github = need("RUNNER_SANDBOX_GITHUB_TOKEN")
   const vercel = need("RUNNER_SANDBOX_BOARD_TOKEN")
   const gitEmail = need("RUNNER_SANDBOX_GIT_EMAIL", /^[^\s@]+@[^\s@]+$/)
@@ -441,7 +462,7 @@ function sandboxSettings(
     ...(image ? { image } : {}),
     teamId,
     projectId,
-    token,
+    ...(token ? { token } : {}),
     vcpus,
     maxMinutes,
     gitName:

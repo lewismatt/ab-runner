@@ -588,6 +588,42 @@ describe("a runner's Sandbox endpoint configuration (AB-152)", () => {
     }
   })
 
+  it("takes a hosted Daemon's connected Blob store and own identity in place of tokens (ABR-02)", () => {
+    const {
+      RUNNER_BLOB_TOKEN: _blob,
+      RUNNER_SANDBOX_TOKEN: _sdk,
+      ...rest
+    } = base
+    const hosted = {
+      ...rest,
+      RUNNER_SANDBOX_ONLY: "on",
+      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_connected",
+      VERCEL_OIDC_TOKEN_FILE: "/run/oidc",
+      VERCEL_PROJECT_ID: "prj_abc",
+    }
+    const config = loadConfig(hosted)
+    expect(config.transcripts).toEqual({
+      kind: "blob",
+      token: "vercel_blob_rw_connected",
+    })
+    expect(config.sandbox).not.toHaveProperty("token")
+    // An explicit token still wins.
+    expect(
+      loadConfig({ ...hosted, RUNNER_SANDBOX_TOKEN: "sdk" }).sandbox?.token
+    ).toBe("sdk")
+    // Its identity only reaches its own project.
+    expect(() =>
+      loadConfig({ ...hosted, VERCEL_PROJECT_ID: "prj_other" })
+    ).toThrow(/Daemon's own project/)
+    // Neither stands in on a runner that isn't Sandbox-only, or with no identity.
+    expect(() => loadConfig({ ...hosted, RUNNER_SANDBOX_ONLY: "" })).toThrow(
+      /RUNNER_SANDBOX_TOKEN/
+    )
+    expect(() => loadConfig({ ...hosted, VERCEL_OIDC_TOKEN_FILE: "" })).toThrow(
+      /RUNNER_SANDBOX_TOKEN/
+    )
+  })
+
   it("refuses half a Codex budget, two bases, Sandbox settings without the switch, and sandbox as the machine's own", () => {
     const problems = (env: Record<string, string>) => {
       try {
