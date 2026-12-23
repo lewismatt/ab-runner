@@ -114,19 +114,20 @@ Keep own-user dispatch disabled. Vercel provides a rotating deployment OIDC
 token file, but the board SDK in this mode explicitly uses the same user token
 used for the brokered agent CLI. With the Blob store connected, claims go
 through the SDK too, and each claim's proof is saved in the store for a
-replacement. Without a Blob store the runner falls back to the bundled `vb`
-CLI for claims, with the same token, and a replacement can't release them.
-A project principal would change claim ownership and automatic review authorization. Token renewal,
-permission to act as the user, and revocation are operator concerns. Sandbox
-creation uses the project's own identity unless a Sandbox token is set. Blob
-access uses the connected store's token, which the runner drops from its
-environment once read. GitHub, Vercel and paid model tokens are held by the Daemon and
-added by the existing Sandbox firewall broker; the Claude login itself enters
-the Sandbox. The Daemon uses the Claude login for model discovery. Local usage
-probes are disabled for this mode. See [the credential model](interface.md).
-Vercel makes deployment variables available as build arguments; the Dockerfile
-copies only packaged sources and never declares secret build args. Do not put
-credentials in image layers, committed `.env` files, CLI arguments or logs.
+replacement. Without a Blob store the runner falls back to the bundled `vb` CLI
+for claims, with the same token, and a replacement can't release them. A
+project principal would change claim ownership and automatic review
+authorization. Token renewal, permission to act as the user, and revocation are
+operator concerns. Sandbox creation uses the project's own identity unless a
+Sandbox token is set. Blob access uses the connected store's token, which the
+runner drops from its environment once read. GitHub, Vercel and paid model
+tokens are held by the Daemon and added by the existing Sandbox firewall
+broker; the Claude login itself enters the Sandbox. The Daemon uses the Claude
+login for model discovery. Local usage probes are disabled for this mode. See
+[the credential model](interface.md). Vercel makes deployment variables
+available as build arguments; the Dockerfile copies only packaged sources and
+never declares secret build args. Do not put credentials in image layers,
+committed `.env` files, CLI arguments or logs.
 
 ## Approved trial and rollout
 
