@@ -17,6 +17,9 @@ import {
 import { parseRunRequest } from "@ab-runner/protocol/runs/records"
 import { runRequestReply } from "@ab-runner/protocol/runs/request"
 import { loadConfig } from "../src/config"
+import { claudeAdapter } from "../src/harness/claude"
+import { codexAdapter } from "../src/harness/codex"
+import { sandboxAdapters } from "../src/sandbox/adapters"
 import {
   assertNoSecrets,
   boxEnv,
@@ -512,6 +515,18 @@ describe("the month's Sandbox ledger (AB-152)", () => {
     expect(await addSandboxTime(store, { seconds: 0, activeCpuMs: 0 })).toBe(
       false
     )
+  })
+})
+
+describe("a Sandbox run's adapters", () => {
+  it("answer with the runner's model lists, so a request naming a model passes preflight (ABR-02)", async () => {
+    const claude = claudeAdapter()
+    const codex = codexAdapter()
+    claude.models = async () => ({ "claude-x": ["low"] })
+    codex.models = async () => ({ "gpt-x": ["high"] })
+    const [boxClaude, boxCodex] = sandboxAdapters({ claude, codex }, {})
+    expect(await boxClaude.models?.()).toEqual({ "claude-x": ["low"] })
+    expect(await boxCodex.models?.()).toEqual({ "gpt-x": ["high"] })
   })
 })
 

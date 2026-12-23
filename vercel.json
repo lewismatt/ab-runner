@@ -10,6 +10,7 @@
       "entrypoint": "runner/Dockerfile",
       "command": [
         "/usr/bin/tini",
+        "-s",
         "--",
         "env",
         "RUNNER_SANDBOX_ONLY=on",

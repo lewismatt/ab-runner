@@ -7,6 +7,7 @@ import { createServer } from "node:http"
 import { userInfo } from "node:os"
 import { existsSync } from "node:fs"
 import { reserve, spendStore } from "./spend"
+import { sandboxAdapters } from "./sandbox/adapters"
 import { SandboxHost } from "./sandbox/host"
 import { dockerExecutor } from "./endpoints/docker"
 import type { Executor } from "./endpoints/executor"
@@ -122,7 +123,8 @@ if (!transcripts.configured)
   console.log(
     "transcripts: no store configured (RUNNER_BLOB_TOKEN); finished logs stay on this machine"
   )
-const sandboxWarning = sandboxTimeWarning(process.env)
+const sandboxWarning =
+  config.transcripts?.kind === "blob" ? null : sandboxTimeWarning(process.env)
 if (sandboxWarning) console.log(`warning: ${sandboxWarning}`)
 
 // Match the launch boundary, keeping runner credentials out of metadata probes.
@@ -243,15 +245,10 @@ const runner: Runner = new Runner({
   sandbox: config.sandbox
     ? {
         host: new SandboxHost(config.sandbox),
-        // The CLIs on the box's PATH; Claude on the owner's login, never the home endpoint's paid key.
-        adapters: [
-          claudeAdapter({
-            command: "claude",
-            model: config.claudeModel,
-          }),
-          // The box's own `codex`, whatever path this machine uses.
-          codexAdapter({ command: "codex", model: config.codexModel }),
-        ],
+        adapters: sandboxAdapters(
+          { claude, codex },
+          { claude: config.claudeModel, codex: config.codexModel }
+        ),
         recordTime:
           config.transcripts?.kind === "blob"
             ? (time) =>
