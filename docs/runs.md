@@ -30,8 +30,10 @@
    so missed activity recovers; in-flight scans never re-cache invalidated
    tasks.
 5. It claims the task for the harness, makes a worktree on the task's branch
-   and writes a brief: the task, the latest review, how to hand off, and board
-   rules for filing follow-up work. With `RUNNER_TOOLS_REPO` set, it first
+   and writes a brief: the task and the command that reads its thread, the
+   latest review, how to hand off, and board rules for filing follow-up work.
+   Runs get no `RUNNER_*` variables, so the brief's `--check` command sets the
+   team (and portable mode) itself. With `RUNNER_TOOLS_REPO` set, it first
    brings the board tools checkout to the board app's newest main (installing
    its dependencies without scripts when the lockfile changed), and the brief
    names that folder for `pnpm task` and `pnpm nit`; agents never pick a task

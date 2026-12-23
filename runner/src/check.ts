@@ -284,12 +284,15 @@ export function harnessesArg(argv: readonly string[]): string[] | undefined {
   return names
 }
 
+/** Stands in for an unset `RUNNER_TEAM` in commands shown to a person. */
+const NO_TEAM = "<team>"
+
 function boardCli(env: Env): string[] {
   const boardUrl = env.BOARD_URL?.trim()
   if (boardUrl) {
     return localCli(boardUrl)
   }
-  return boardCommand(env, env.RUNNER_TEAM?.trim() || "<team>")
+  return boardCommand(env, env.RUNNER_TEAM?.trim() || NO_TEAM)
 }
 
 function hasChrome(
@@ -438,7 +441,7 @@ async function checkBoardCli(
 ): Promise<CheckResult> {
   const cli = boardCli(base)
   const bin = cli[0] ?? "vercel"
-  const team = base.RUNNER_TEAM?.trim() || "<team>"
+  const team = base.RUNNER_TEAM?.trim() || NO_TEAM
   const local = Boolean(base.BOARD_URL?.trim())
   const portable = portableMode(base)
   const fix = local
@@ -454,6 +457,18 @@ async function checkBoardCli(
       required: true,
       message: `${bin} is missing or cannot run on PATH.`,
       fix,
+    }
+  }
+  // A run's environment has no RUNNER_* variables: with no team there is no
+  // sign-in to test, and `--scope <team>` would fail as if signed out (ABR-29).
+  if (cli.includes(NO_TEAM)) {
+    return {
+      name: "board",
+      status: "missing",
+      required: true,
+      message:
+        "RUNNER_TEAM is not set, so the board sign-in could not be checked.",
+      fix: "Set RUNNER_TEAM to the board's Vercel team slug and run the check again.",
     }
   }
   if (!(await succeeds(bin, [...cli.slice(1), "whoami"], env))) {

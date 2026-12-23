@@ -23,6 +23,7 @@ import {
 import { transcriptRoute } from "@ab-runner/protocol/runs/transcripts"
 import { isBoardError, type RunnerBoard, type ThreadRead } from "./board"
 import type { HarnessAdapter, TurnEnd } from "./harness/types"
+import { portableMode } from "./check"
 import { checkGitHubCli } from "./github"
 import {
   makeRunTmp,
@@ -543,6 +544,7 @@ export class Run {
           ? buildRunPrompt(task, project!, {
               harness: this.harness,
               team: this.deps.team,
+              portable: portableMode(this.deps.env),
               machine,
               run: this.id,
               worktree: plan.path,

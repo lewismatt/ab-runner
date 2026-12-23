@@ -317,6 +317,7 @@ own `.env`, distinct `RUNNER_MACHINE`, and distinct compose project name
 | --- | --- | --- |
 | `--check` reports `node`, `pnpm`, `git`, `gh`, or harness `missing` | Tool missing on host, or stale/custom container image | On host, install per the printed `fix:`. In Docker, run `docker compose pull` or rebuild the image. |
 | `--check` reports `board` missing | Not signed in to Vercel or wrong `RUNNER_TEAM` | Run `vercel login` (via `docker compose run` in Docker) and verify `vercel --scope <team> board whoami`. |
+| `--check` reports `RUNNER_TEAM is not set` | The check ran without the runner's environment, such as from inside a run | Set `RUNNER_TEAM` (load the env file, or prefix the command) and run it again. This says nothing about the sign-in. |
 | `--check` reports `checkout` inside `RUNNER_REPOS_DIR` | Runner code lives inside the folder where boxed runs clone repos | Move the runner install outside `RUNNER_REPOS_DIR` (or point `RUNNER_REPOS_DIR` elsewhere). |
 | `--check` reports `d20-bypass` missing | A bypass secret env var is set in the runner environment | Unset `VERCEL_AUTOMATION_BYPASS_SECRET`, `AUTOMATION_BYPASS_SECRET`, and `BYPASS_SECRET`. |
 | `--check` reports Docker endpoint image holds credential env vars | Secret baked into `Config.Env` of the image | Rebuild the image without API keys or tokens; the runner injects them per run. |
