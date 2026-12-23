@@ -101,7 +101,7 @@ function checkCheckout(base: Env, home: string, checkout: string): CheckResult {
       message: `The runner runs from ${checkout}, inside RUNNER_REPOS_DIR (${reposDir}), where runs' clones live.`,
       fix: portableMode(base)
         ? "Point RUNNER_REPOS_DIR at a folder in the volume (compose.yaml sets /home/agent/repos); the runner itself lives in the image, outside it."
-        : 'Install the release as the service user (README, "Install") and point the unit at ~/.local/bin/ab-runner, or clone this repo outside RUNNER_REPOS_DIR (e.g. ~/ab-runner), install there, and point the unit\'s WorkingDirectory at its runner/ folder.',
+        : "Install the release as the service user (docs/install.md) and point the unit at ~/.local/bin/ab-runner, or clone this repo outside RUNNER_REPOS_DIR (e.g. ~/ab-runner), install there, and point the unit's WorkingDirectory at its runner/ folder.",
     }
   return {
     name: "checkout",
@@ -137,7 +137,7 @@ function checkSandboxTime(base: Env): CheckResult | null {
     status: "optional",
     required: false,
     message: warning,
-    fix: 'Set RUNNER_BLOB_TOKEN to a private Vercel Blob store\'s read-write token (README, "Configure").',
+    fix: "Set RUNNER_BLOB_TOKEN to a private Vercel Blob store's read-write token (docs/configuration.md).",
   }
 }
 

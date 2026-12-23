@@ -62,7 +62,7 @@ if (process.argv.includes("--check")) {
 const config = loadConfig(process.env)
 if (checkoutInsideRepos(RUNNER_CHECKOUT, config.reposDir))
   console.log(
-    `warning: the runner runs from ${RUNNER_CHECKOUT}, inside ${config.reposDir}, where boxed runs write their clones' .git; move it to a checkout of its own (runner/README.md, decision AB-139)`
+    `warning: the runner runs from ${RUNNER_CHECKOUT}, inside ${config.reposDir}, where boxed runs write their clones' .git; move it to a checkout of its own (docs/install.md)`
   )
 if (config.web?.listen.kind !== "systemd")
   console.log("systemd socket not supplied, skipping activation")

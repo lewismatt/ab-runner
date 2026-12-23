@@ -1,0 +1,71 @@
+# How a run goes
+
+1. An admin presses Run. The board app sets the task's `run` label to
+   `requested:<machine>/<harness>:<run id>` first, then writes a run request
+   on the task's thread, as its production deployment, naming the machine,
+   endpoint, harness, model and effort.
+2. The runner follows the board's event feed without a server-side label filter
+   (long-polling and filtering events in memory) and keeps a single-flight
+   cached registry while the feed is live. Registry root changes (excluding
+   runner heartbeat writes), feed errors, and a 15-minute safety TTL invalidate
+   and refresh the cache; invalidated reads never overwrite newer state.
+3. When a request arrives, the runner checks it against the cached registry (or
+   reads fresh when stale or offline) to confirm it was written by the app for
+   an admin and that the endpoint has a free slot and offers that model.
+   Before claiming and launching any review, orchestrated, or profile run
+   (whether starting immediately or after waiting), it always reads a fresh
+   registry so policy and profile changes take effect. If an unhandled
+   request's task `run` label is missing, malformed or names another run,
+   the runner posts `refused` on the thread with the expected label and the
+   dispatch order. A reply sent before its label can cause this refusal.
+   If the label is written late after a refusal, conditionally cancel that
+   request before retrying with a fresh run id. On startup the runner also
+   cancels requested or queued labels for runs it finds already refused.
+   Review refusals name the specific failed condition. A request without an
+   environment uses the first advertised endpoint, which is `sandbox` in
+   Sandbox-only mode.
+4. For automatic reviews, the runner skips ineligible tasks it already checked
+   while the feed is live. Thread activity, registry changes, run finishes,
+   feed reconnects, and periodic 15-minute reconciliation clear the skip cache
+   so missed activity recovers; in-flight scans never re-cache invalidated
+   tasks.
+5. It claims the task for the harness, makes a worktree on the task's branch
+   and writes a brief: the task, the latest review, how to hand off, and board
+   rules for filing follow-up work. With `RUNNER_TOOLS_REPO` set, it first
+   brings the board tools checkout to the board app's newest main (installing
+   its dependencies without scripts when the lockfile changed), and the brief
+   names that folder for `pnpm task` and `pnpm nit`; agents never pick a task
+   key. If the refresh fails, or the run is on another endpoint, the brief says
+   the tools aren't available instead, and so does the run's started status.
+6. It starts the CLI and streams its output to the run's log and, over the
+   tailnet, to the board's live view.
+7. When the agent hands off, or stops, the runner records the session on the
+   thread, uploads the transcript, and cleans up (sweeping only the finished
+   task's worktree ledger entry; startup and hourly sweeps check the rest).
+
+The runner only calls out: to the board, to GitHub and to the endpoints. It
+opens nothing to the internet. The live view is served over Tailscale only.
+
+## Models
+
+If Claude Code offers more models than fit in a board label, the runner keeps
+the configured model first (if available) and advertises the other models
+that fit. Discovery failures include a masked diagnostic in the runner log.
+
+## Usage limits
+
+Usage limits for the Run dialog: the runner asks Codex's app server and
+Antigravity's `agy usage --json` (agy 1.5.22 or later) at startup, every five
+minutes and after runs. Claude Code has no such read outside a session: its
+limits come from the rate-limit events of its runs and, when none reported in
+the last hour, from a one-turn Haiku call with no tools, which uses a little
+plan usage. The call disables settings sources and Chrome integration. If the
+runner cannot read the usage history, it skips the call until a later refresh.
+A paid (API key) Claude endpoint is never probed.
+
+The runner keeps one usage reading per machine and writes it only when a
+figure moves by a whole point, or hourly to keep its time fresh. With
+`RUNNER_BLOB_TOKEN` set, the reading is a private file in that store
+(`usage/<machine>.json`) that the board app fetches when the dialog opens, and
+nothing goes on the board. Without it, the runner edits one usage reply on the
+machine's thread instead of adding one.

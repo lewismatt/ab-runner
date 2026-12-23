@@ -287,7 +287,7 @@ describe("the runner's own checkout (decision AB-139)", () => {
     const result = inside.results.find((r) => r.name === "checkout")!
     expect(result.status).toBe("missing")
     expect(result.fix).toContain("Install the release")
-    expect(result.fix).toContain('README, "Install"')
+    expect(result.fix).toContain("docs/install.md")
     expect(result.fix).toContain("outside RUNNER_REPOS_DIR")
     expect(result.fix).not.toContain("Clone agent-board")
 

@@ -1,4 +1,4 @@
-# The default install: docker compose up -d (see README, "Install").
+# The default install: docker compose up -d (see docs/install.md).
 # Copy .env.example to .env first and fill it in. Nothing is published to
 # the network: the runner only calls out, and its health endpoint stays
 # inside the container.

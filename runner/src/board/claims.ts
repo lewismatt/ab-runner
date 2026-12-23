@@ -18,7 +18,7 @@
  *
  * `sdkClaims` holds claims in memory through the SDK, for tests
  * (`./testing.ts`). Development against a local board claims through the CLI
- * too, with the workspace's `vb` pointed at `BOARD_URL` (runner/README.md).
+ * too, with the workspace's `vb` pointed at `BOARD_URL` (README, "Develop").
  */
 import { BoardError, type Board, type ClaimedTask } from "@vercel/board"
 import { execFile, type Exec } from "../exec"
