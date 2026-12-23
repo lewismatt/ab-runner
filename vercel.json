@@ -18,7 +18,7 @@
         "RUNNER_OUTPUT=push",
         "RUNNER_LISTEN=off",
         "RUNNER_BOARD_CLI=vb",
-        "RUNNER_GRACE_SECONDS=60",
+        "RUNNER_GRACE_SECONDS=105",
         "RUNNER_HEALTH_PORT=8080",
         "node",
         "/opt/board/runner/src/main.mjs"
@@ -29,7 +29,7 @@
         "httpGet": { "port": 8080, "path": "/health", "host": "127.0.0.1" },
         "initialDelaySeconds": 15
       },
-      "terminationGracePeriodSeconds": 75
+      "terminationGracePeriodSeconds": 120
     }
   }
 }

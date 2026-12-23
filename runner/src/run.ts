@@ -90,7 +90,8 @@ export type RunDeps = {
    * CLI runs there, and `recordTime` adds its compute to the month's total.
    */
   sandbox?: {
-    host: Pick<SandboxHost, "open">
+    host: Pick<SandboxHost, "open"> &
+      Partial<Pick<SandboxHost, "sweepLeftovers">>
     /** Adapters for Sandbox runs where they differ, such as Claude without a paid key. */
     adapters?: readonly HarnessAdapter[]
     recordTime?: (time: SandboxTime) => Promise<unknown>

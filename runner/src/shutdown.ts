@@ -9,6 +9,24 @@
  */
 import { execFile, type Exec } from "./exec"
 
+/**
+ * How long a runner with a grace deadline reserves after draining stops to
+ * terminate running CLIs (killGraceMs is 10s), stop Sandboxes, release claims,
+ * upload transcripts and post the closing session reply.
+ */
+export const SETTLE_GRACE_MS = 45_000
+
+/**
+ * How long to wait after SIGTERM before forcing live runs to stop and settle.
+ * Never negative: when `graceMs` is shorter than `settleMs`, stop at once.
+ */
+export function drainDeadlineMs(
+  graceMs: number,
+  settleMs = SETTLE_GRACE_MS
+): number {
+  return Math.max(0, graceMs - settleMs)
+}
+
 export async function machineShuttingDown(
   exec: Exec = execFile,
   options: { timeoutMs?: number; underSystemd?: boolean } = {}

@@ -174,15 +174,112 @@ export function unbox(
   return { command: args[at + 1], args: args.slice(at + 2) }
 }
 
+export type ListedBox = {
+  name: string
+  status: string
+  tags?: Record<string, string>
+}
+
+export type SandboxAdmin = {
+  list(tags: { machine: string }): Promise<ListedBox[]>
+  /** Rejects when the Sandbox may still be running. */
+  stopAndDelete(name: string): Promise<void>
+}
+
+const ACTIVE_BOX_STATUSES = new Set([
+  "pending",
+  "running",
+  "stopping",
+  "snapshotting",
+])
+
+const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error)
+
+function sandboxCreds(settings: SandboxSettings) {
+  return settings.token
+    ? {
+        teamId: settings.teamId,
+        projectId: settings.projectId,
+        token: settings.token,
+      }
+    : {}
+}
+
+export function realSandboxAdmin(
+  settings: SandboxSettings,
+  log: (message: string) => void = (message) => console.error(message)
+): SandboxAdmin {
+  const creds = sandboxCreds(settings)
+  return {
+    async list(tags) {
+      const page = await Sandbox.list({ tags, ...creds })
+      const items = await page.toArray()
+      return items.map((item) => ({
+        name: item.name,
+        status: item.status,
+        tags: item.tags,
+      }))
+    },
+    async stopAndDelete(name) {
+      const box = await Sandbox.get({ name, resume: false, ...creds })
+      const stopError = await box.stop().then(
+        () => undefined,
+        (error: unknown) => error ?? new Error("unknown error")
+      )
+      await box.delete().catch((error) => {
+        // Stopped but not deleted is harmless; if neither worked it may still run.
+        if (stopError) throw stopError
+        log(`Sandbox ${name}: delete failed: ${messageOf(error)}`)
+      })
+    },
+  }
+}
+
 export class SandboxHost {
+  private readonly admin: SandboxAdmin
+
   constructor(
     private readonly settings: SandboxSettings,
     private readonly create: CreateBox = realCreateBox(settings),
     private readonly now: () => number = Date.now,
     /** Where a failed stop or delete is said: a Sandbox left running bills until its lease ends. */
     private readonly log: (message: string) => void = (message) =>
-      console.error(message)
-  ) {}
+      console.error(message),
+    admin?: SandboxAdmin
+  ) {
+    this.admin = admin ?? realSandboxAdmin(settings, log)
+  }
+
+  /**
+   * Stops and deletes active Sandboxes tagged with `owner: "ab-runner"` and
+   * `machine` whose `run` tag is not in `liveRuns`. Leaves other machines'
+   * Sandboxes, untagged Sandboxes, and already-stopped Sandboxes alone. One
+   * that can't be stopped is logged and left out of the result.
+   */
+  async sweepLeftovers(input: {
+    machine: string
+    liveRuns: ReadonlySet<string>
+  }): Promise<string[]> {
+    const listed = await this.admin.list({ machine: input.machine })
+    const stopped: string[] = []
+    for (const box of listed) {
+      if (box.tags?.owner !== "ab-runner") continue
+      if (box.tags.machine !== input.machine) continue
+      const run = box.tags.run
+      if (!run || input.liveRuns.has(run)) continue
+      if (!ACTIVE_BOX_STATUSES.has(box.status)) continue
+      try {
+        await this.admin.stopAndDelete(box.name)
+        stopped.push(box.name)
+      } catch (error) {
+        this.log(
+          `leftover Sandbox ${box.name}: stop failed: ${messageOf(error)}`
+        )
+      }
+    }
+    return stopped
+  }
 
   /**
    * Makes the run's Sandbox and its workspace. `onLimit` is called once the

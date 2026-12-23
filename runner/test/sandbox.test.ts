@@ -33,6 +33,7 @@ import {
   unbox,
   type Box,
   type CreateBox,
+  type ListedBox,
   type SandboxRun,
   type SandboxSettings,
 } from "../src/sandbox/host"
@@ -48,6 +49,7 @@ import {
   RUN,
   setup,
   thread,
+  until,
 } from "./helpers/runner-world"
 
 registerRunnerCleanup()
@@ -938,5 +940,185 @@ describe("a run on another endpoint through its executor (AB-158)", () => {
     expect(started.text).toContain("on gpu-box (agent@gpu-box) over SSH")
     const [session] = replies(t, "session")
     expect(session.labels.status).toBe("finished")
+  })
+})
+
+describe("stopping and recovering Sandbox runs (ABR-26)", () => {
+  it.each(["silent", "replay"] as const)(
+    "stops a Sandbox-only runner mid-run (%s), settles the run, releases the claim, clears wip, and closes the Sandbox",
+    async (mode) => {
+      let closed = 0
+      const w = await setup({
+        mode: "silent",
+        runner: {
+          endpoints: declarations("sandbox:push:0"),
+          sandbox: {
+            host: {
+              open: async () => ({
+                name: "ab-run-stop-test",
+                workspace: join(w.dir, "box"),
+                handoffScripts: async () => false,
+                spawn: (command, args, env) =>
+                  spawn(command, args, {
+                    env: {
+                      ...boxEnv(env, settings.brokered, settings.claudeLogin),
+                      PATH: process.env.PATH,
+                      FAKE_MODE: mode,
+                      ...(mode === "replay"
+                        ? { FAKE_STREAM: fixture("claude-stream.jsonl") }
+                        : {}),
+                    } as unknown as NodeJS.ProcessEnv,
+                    stdio: ["pipe", "pipe", "pipe"],
+                  }) as unknown as SandboxChild,
+                close: async () => {
+                  closed++
+                  return { seconds: 12, activeCpuMs: 1_000 }
+                },
+              }),
+            },
+          },
+        },
+      })
+      expect(await w.runner.handle(await requestRun(w))).toBe("queued")
+      const wantStatus = mode === "replay" ? "waiting" : "started"
+      await until(async () =>
+        replies(await thread(w), "run-status").some(
+          (r) => r.labels.status === wantStatus
+        )
+      )
+
+      await w.runner.stop("drain deadline")
+
+      expect(closed).toBe(1)
+      const t = await thread(w)
+      expect(t.message.task?.state).toBe("ready")
+      expect(t.message.labels.wip).toBeUndefined()
+      expect(t.message.labels["wip-until"]).toBeUndefined()
+      expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
+      const [session] = replies(t, "session")
+      expect(session.labels.status).toBe("stopped")
+      expect(session.text).toContain("drain deadline")
+      expect(session.text).toContain("released the task")
+    }
+  )
+
+  it("sweeps only active Sandboxes tagged with owner=ab-runner and this machine whose run is not live", async () => {
+    const stoppedNames: string[] = []
+    const host = new SandboxHost(
+      settings,
+      async () => {
+        throw new Error("not used")
+      },
+      Date.now,
+      () => {},
+      {
+        list: async ({ machine }): Promise<ListedBox[]> => {
+          expect(machine).toBe(MACHINE)
+          return [
+            {
+              name: "stale-running",
+              status: "running",
+              tags: { owner: "ab-runner", machine: MACHINE, run: "r_stale" },
+            },
+            {
+              name: "live-running",
+              status: "running",
+              tags: { owner: "ab-runner", machine: MACHINE, run: "r_live" },
+            },
+            {
+              name: "other-machine",
+              status: "running",
+              tags: {
+                owner: "ab-runner",
+                machine: "other-machine",
+                run: "r_other",
+              },
+            },
+            {
+              name: "other-owner",
+              status: "running",
+              tags: { owner: "someone-else", machine: MACHINE, run: "r_ext" },
+            },
+            {
+              name: "already-stopped",
+              status: "stopped",
+              tags: { owner: "ab-runner", machine: MACHINE, run: "r_done" },
+            },
+            {
+              name: "missing-run-tag",
+              status: "running",
+              tags: { owner: "ab-runner", machine: MACHINE },
+            },
+          ]
+        },
+        stopAndDelete: async (name) => {
+          stoppedNames.push(name)
+        },
+      }
+    )
+
+    const stopped = await host.sweepLeftovers({
+      machine: MACHINE,
+      liveRuns: new Set(["r_live"]),
+    })
+
+    expect(stopped).toEqual(["stale-running"])
+    expect(stoppedNames).toEqual(["stale-running"])
+  })
+
+  it("keeps sweeping when one Sandbox can't be stopped, and doesn't report it as stopped", async () => {
+    const logged: string[] = []
+    const box = (name: string): ListedBox => ({
+      name,
+      status: "running",
+      tags: { owner: "ab-runner", machine: MACHINE, run: `r_${name}` },
+    })
+    const host = new SandboxHost(
+      settings,
+      async () => {
+        throw new Error("not used")
+      },
+      Date.now,
+      (line) => logged.push(line),
+      {
+        list: async () => [box("stuck"), box("next")],
+        stopAndDelete: async (name) => {
+          if (name === "stuck") throw new Error("API unavailable")
+        },
+      }
+    )
+
+    expect(
+      await host.sweepLeftovers({ machine: MACHINE, liveRuns: new Set() })
+    ).toEqual(["next"])
+    expect(logged).toEqual([
+      "leftover Sandbox stuck: stop failed: API unavailable",
+    ])
+  })
+
+  it("calls sweepLeftovers during recovery on a replacement runner", async () => {
+    const calls: { machine: string; liveRuns: string[] }[] = []
+    const w = await setup({
+      mode: "exit",
+      runner: {
+        endpoints: declarations("sandbox:push:0"),
+        sandbox: {
+          host: {
+            open: async () => {
+              throw new Error("not used")
+            },
+            sweepLeftovers: async (input) => {
+              calls.push({
+                machine: input.machine,
+                liveRuns: [...input.liveRuns],
+              })
+              return ["ab-run-leftover"]
+            },
+          },
+        },
+      },
+    })
+    await w.runner.recover()
+    expect(calls).toEqual([{ machine: MACHINE, liveRuns: [] }])
   })
 })

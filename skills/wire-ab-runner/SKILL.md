@@ -38,9 +38,10 @@ Then pick the endpoint mix and output mode:
 
 For the opt-in [Daemons trial](../../docs/daemons.md), `RUNNER_SANDBOX_ONLY=on`
 requires the Sandbox endpoint, push output and no direct live-view listener or
-other endpoints. The team-board SDK and bundled `vb` use the Sandbox board
-token. Connect the Blob store to the Daemon's
-project and leave `RUNNER_SANDBOX_TOKEN` unset to use the project's own
+other endpoints. The team-board SDK uses the Sandbox board token, for claims
+too once a Blob store is connected (without one, claims go through the bundled
+`vb` with the same token). Connect the Blob store to the Daemon's
+project, so a replacement can release a dead runner's claim, and leave `RUNNER_SANDBOX_TOKEN` unset to use the project's own
 identity. Keep one daemon instance per machine name and scale to zero before
 replacing an instance. The trial configuration starts at zero instances.
 

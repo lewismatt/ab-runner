@@ -137,7 +137,11 @@ export async function settleStaleRun(
   const words = [
     `Run ${label.run} on ${label.machine} with ${label.harness} stopped.`,
     `Reason: ${reason}.`,
-    released ? "The runner released the task when it started again." : "",
+    released
+      ? "The runner released the task when it started again."
+      : heldByHarness
+        ? "The runner could not release the task (claim token unavailable); it stays claimed until its lease expires."
+        : "",
     transcripts
       ? transcriptWords(label.run, uploaded, transcripts.configured, taskId)
       : "",

@@ -745,6 +745,23 @@ export class Runner {
           )
       }
     }
+    await this.sweepSandboxes()
+  }
+
+  /** Stops leftover Sandboxes tagged with this machine whose run is no longer live (ABR-26). Never throws. */
+  private async sweepSandboxes(): Promise<void> {
+    const sweep = this.options.sandbox?.host.sweepLeftovers
+    if (!sweep) return
+    try {
+      const stopped = await sweep.call(this.options.sandbox!.host, {
+        machine: this.options.machine,
+        liveRuns: new Set(this.runs.keys()),
+      })
+      for (const name of stopped)
+        this.log(`stopped leftover Sandbox ${name} from an inactive run`)
+    } catch (error) {
+      this.log(`sweeping leftover Sandboxes failed: ${String(error)}`)
+    }
   }
 
   /**

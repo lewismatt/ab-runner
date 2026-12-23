@@ -130,10 +130,13 @@ Constraints and semantics:
   There, an unset `RUNNER_SANDBOX_TOKEN` means the Daemon project's own identity
   makes the Sandboxes, and an unset `RUNNER_BLOB_TOKEN` falls back to the
   connected store's `BLOB_READ_WRITE_TOKEN`.
-  This also permits the hosted Vercel Daemon trial. On a team board both the
-  SDK and bundled `vb` claims CLI authenticate with `RUNNER_SANDBOX_BOARD_TOKEN`
-  so their principal matches the Sandbox CLI. The SDK sends this token only
-  to the Vercel API. Request author and paid admission checks still apply.
+  This also permits the hosted Vercel Daemon trial. On a team board the SDK
+  authenticates with `RUNNER_SANDBOX_BOARD_TOKEN`, so its principal matches the
+  Sandbox CLI, and sends this token only to the Vercel API. With a private Blob
+  store configured, claims go through the SDK and `RUNNER_BOARD_CLI` is not used
+  ([stop and recovery](#stop-grace-and-recovery)). Without one, claims go
+  through the bundled `vb` CLI with the same token. In every other mode claims
+  go through `RUNNER_BOARD_CLI`. Request author and paid admission checks still apply.
   See [Daemons trial](daemons.md).
 - `output` is `tailnet` (live view served over Tailscale) or `push` (masked
   gzipped snapshots uploaded to the transcript store while running).
@@ -437,6 +440,34 @@ sessions/<threadId>/<run>.jsonl.gz
 - Local logs are removed 7 days after upload. Store transcripts are deleted on
   the runner's daily sweep according to the `kind=config` thread's `retention`
   label.
+
+## Stop, grace, and recovery
+
+- On `SIGTERM` or `SIGINT`, the runner stops accepting new runs and drains live
+  runs. When `RUNNER_GRACE_SECONDS` is set, it reserves 45 seconds
+  (`SETTLE_GRACE_MS`) before its hard exit to force live runs to stop and
+  settle (`killGraceMs` is 10 seconds, leaving 35 seconds for stopping
+  Sandboxes, releasing claims, clearing `wip`, uploading transcripts, and
+  posting `kind=session`). If `RUNNER_GRACE_SECONDS` is 45 seconds or less, the
+  runner stops live runs immediately on signal.
+- In Sandbox-only mode with a private Blob store configured, the runner holds
+  claims through the board SDK and persists each claim's `{ epoch, token, until }`
+  under `claims/<machine>/<task>/<harness>.json` in the private store (deleted
+  on release or loss).
+- On startup, a replacement runner settles any run whose `run` label is still
+  in a live state (`running`, `waiting`, `limited`) for its own `machine`: it
+  clears `wip`/`wip-until` (guarded by label conditions), releases the claim
+  with the saved `{ epoch, token }` via `tasks.held(id, proof).release()` (so a
+  claim held by another live run is rejected with `claim_lost` and never
+  stolen), posts `run-status=stopped` and `kind=session`, and moves `run` to
+  `stopped`. If no claim token is available, the run is still settled and the
+  session reply notes that the task stays claimed until its lease expires.
+- During startup recovery, a runner with a Sandbox host also lists Sandboxes
+  tagged with its `machine` and stops and deletes any active Sandbox tagged
+  `owner=ab-runner` and `machine=<this machine>` whose `run` tag is not live in
+  this process. A Sandbox that can't be stopped is logged and doesn't keep the
+  others from being stopped. Sandboxes owned by another machine, untagged Sandboxes, and
+  already-stopped Sandboxes are left untouched.
 
 ## Versioning and compatibility rules
 
