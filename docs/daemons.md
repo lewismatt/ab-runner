@@ -1,9 +1,11 @@
 # Vercel Daemons trial (ABR-02)
 
 Status (2026-12-23): trial run and taken down. A run started from the board
-app was hosted end to end, with no other runner involved. An ordinary stop is
-clean; a stop during a run is not (see [Results](#results-2026-12-23)). The
-default deployment remains the existing Docker or host installation.
+app was hosted end to end, with no other runner involved. An ordinary stop was
+clean; a stop during a run was not (see [Results](#results-2026-12-23)). ABR-26
+has since changed how a run is settled, tested with fakes only and not yet
+tried again on a Daemon. The default deployment remains the existing Docker or
+host installation.
 
 ## Results (2026-12-23)
 
@@ -25,7 +27,8 @@ CLI in the Sandbox (it gets 10 seconds before it is killed), save and settle.
 The instance exited with the run still `waiting`. A replacement settled it as
 stopped 4 seconds after it started. Two things stayed behind: the task's
 claim, which only its lease would have ended, and the Sandbox, which would
-have billed until its 30 minute timeout.
+have billed until its 30 minute timeout. This is what ABR-26 addresses; the
+settings and steps below describe the runner since that change.
 
 **Cost.** Memory for the time it was up comes to under one cent. Vercel shows
 no per-Daemon CPU metric and had no billing data for the day yet, so idle CPU
@@ -101,15 +104,19 @@ approved account/project identifiers and credentials.
 | `RUNNER_HARNESSES` | `claude` for the subscription trial |
 | `BLOB_READ_WRITE_TOKEN` | Set by Vercel when the private session Blob store is connected to the project; `RUNNER_BLOB_TOKEN` overrides it |
 | `RUNNER_SANDBOX_TEAM_ID`, `RUNNER_SANDBOX_PROJECT_ID` | Where Sandboxes are made: the trial project itself. The Daemon's own rotating project identity makes them, so `RUNNER_SANDBOX_TOKEN` is needed only for another project |
-| `RUNNER_SANDBOX_BOARD_TOKEN` | Board SDK, `vb` claims and brokered Sandbox board CLI, using the same Vercel user |
+| `RUNNER_SANDBOX_BOARD_TOKEN` | Board SDK (which also makes the claims) and brokered Sandbox board CLI, using the same Vercel user |
 | `RUNNER_SANDBOX_GITHUB_TOKEN` | Repository-scoped GitHub token, host PR checks and brokered git/gh in the box |
 | `RUNNER_SANDBOX_GIT_EMAIL`, `RUNNER_SANDBOX_GIT_NAME` | Commit identity |
 | `RUNNER_SANDBOX_CLAUDE_LOGIN` | Claude subscription login, injected as `CLAUDE_CODE_OAUTH_TOKEN` |
 | `RUNNER_SANDBOX_CODEX_CENTS`, `RUNNER_SANDBOX_OPENAI_API_KEY` | Optional paid Codex, subject to existing spend policy |
 
 Keep own-user dispatch disabled. Vercel provides a rotating deployment OIDC
-token file, but the board SDK and claims CLI in this mode explicitly use the
-same user token used for the brokered agent CLI. A project principal would
+token file, but the board SDK in this mode explicitly uses the same user token
+used for the brokered agent CLI. With the Blob store connected, claims go
+through the SDK too, and each claim's proof is saved in the store for a
+replacement. Without a Blob store the runner falls back to the bundled `vb`
+CLI for claims, with the same token, and a replacement can't release them.
+A project principal would
 change claim ownership and automatic review authorization. Token renewal,
 permission to act as the user, and revocation are operator concerns. Sandbox
 creation uses the project's own identity unless a Sandbox token is set. Blob
@@ -162,20 +169,27 @@ See [configuration](https://vercel.com/docs/daemons/config-reference) and
 
 - No direct SSE, partial text, file/diff browsing, or interactive controls on
   the pushed path. The board app can poll complete masked events from Blob.
-- No persistent home or claim-token files after machine replacement. An
-  unexpected stop may leave a claim until its lease expires, an incomplete
-  transcript, or a Sandbox alive until its timeout. Work that wasn't pushed
-  to Git can be lost. A new runner cannot retrieve the old local logs.
+- No persistent home after machine replacement. Work that wasn't pushed to
+  Git can be lost, a transcript can be incomplete, and a new runner cannot
+  retrieve the old local logs.
+- A stop during a run is now settled on the way out, within 45 seconds. If the
+  runner dies first, its replacement settles the run, releases the claim with
+  the proof saved in Blob and stops the run's Sandbox. Something can still
+  stay behind:
+  - the claim, until its lease expires, when no proof was saved: no Blob store
+    is connected, the write failed, or an older runner made the claim;
+  - the Sandbox, until its timeout, when listing or stopping it fails (the
+    runner logs it);
+  - both, for as long as no replacement starts under the same machine name.
 - The machine name is a single-process identity. A rollout or host move
   that overlaps instances can incorrectly recover live runs; safe unattended
   rollout would need ownership/fencing across generations.
-- A stop during a run leaves the claim and the Sandbox behind, as measured.
 - The normal host `--check` expects local harness sign-ins, so it is not a
   Daemon readiness check.
 
 **Recommendation: keep it opt-in, and don't leave one running yet.** It does
-what it is for: a run needs no machine at home. Before one is left on, give
-settlement more time than 15 seconds (Vercel allows up to an hour of
-termination grace), and have a replacement release the claim and stop the
-Sandbox of a run it settles. Keep the Docker or host installation as the
-default.
+what it is for: a run needs no machine at home. The longer settling time and
+the replacement's cleanup have only been tested with fakes, so before one is
+left on, repeat step 4 on a Daemon: stop it during a run, once with
+time to settle and once with a grace too short for that, and check that the claim and the Sandbox are gone.
+Keep the Docker or host installation as the default.

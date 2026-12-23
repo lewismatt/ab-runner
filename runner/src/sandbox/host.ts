@@ -182,6 +182,7 @@ export type ListedBox = {
 
 export type SandboxAdmin = {
   list(tags: { machine: string }): Promise<ListedBox[]>
+  /** Rejects when the Sandbox may still be running. */
   stopAndDelete(name: string): Promise<void>
 }
 
@@ -191,6 +192,9 @@ const ACTIVE_BOX_STATUSES = new Set([
   "stopping",
   "snapshotting",
 ])
+
+const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error)
 
 function sandboxCreds(settings: SandboxSettings) {
   return settings.token
@@ -219,20 +223,15 @@ export function realSandboxAdmin(
     },
     async stopAndDelete(name) {
       const box = await Sandbox.get({ name, resume: false, ...creds })
-      await box
-        .stop()
-        .catch((error) =>
-          log(
-            `Sandbox ${name}: stop failed: ${error instanceof Error ? error.message : String(error)}`
-          )
-        )
-      await box
-        .delete()
-        .catch((error) =>
-          log(
-            `Sandbox ${name}: delete failed: ${error instanceof Error ? error.message : String(error)}`
-          )
-        )
+      const stopError = await box.stop().then(
+        () => undefined,
+        (error: unknown) => error ?? new Error("unknown error")
+      )
+      await box.delete().catch((error) => {
+        // Stopped but not deleted is harmless; if neither worked it may still run.
+        if (stopError) throw stopError
+        log(`Sandbox ${name}: delete failed: ${messageOf(error)}`)
+      })
     },
   }
 }
@@ -255,7 +254,8 @@ export class SandboxHost {
   /**
    * Stops and deletes active Sandboxes tagged with `owner: "ab-runner"` and
    * `machine` whose `run` tag is not in `liveRuns`. Leaves other machines'
-   * Sandboxes, untagged Sandboxes, and already-stopped Sandboxes alone.
+   * Sandboxes, untagged Sandboxes, and already-stopped Sandboxes alone. One
+   * that can't be stopped is logged and left out of the result.
    */
   async sweepLeftovers(input: {
     machine: string
@@ -269,8 +269,14 @@ export class SandboxHost {
       const run = box.tags.run
       if (!run || input.liveRuns.has(run)) continue
       if (!ACTIVE_BOX_STATUSES.has(box.status)) continue
-      await this.admin.stopAndDelete(box.name)
-      stopped.push(box.name)
+      try {
+        await this.admin.stopAndDelete(box.name)
+        stopped.push(box.name)
+      } catch (error) {
+        this.log(
+          `leftover Sandbox ${box.name}: stop failed: ${messageOf(error)}`
+        )
+      }
     }
     return stopped
   }

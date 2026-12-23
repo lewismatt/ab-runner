@@ -130,10 +130,13 @@ Constraints and semantics:
   There, an unset `RUNNER_SANDBOX_TOKEN` means the Daemon project's own identity
   makes the Sandboxes, and an unset `RUNNER_BLOB_TOKEN` falls back to the
   connected store's `BLOB_READ_WRITE_TOKEN`.
-  This also permits the hosted Vercel Daemon trial. On a team board both the
-  SDK and bundled `vb` claims CLI authenticate with `RUNNER_SANDBOX_BOARD_TOKEN`
-  so their principal matches the Sandbox CLI. The SDK sends this token only
-  to the Vercel API. Request author and paid admission checks still apply.
+  This also permits the hosted Vercel Daemon trial. On a team board the SDK
+  authenticates with `RUNNER_SANDBOX_BOARD_TOKEN`, so its principal matches the
+  Sandbox CLI, and sends this token only to the Vercel API. With a private Blob
+  store configured, claims go through the SDK and `RUNNER_BOARD_CLI` is not used
+  ([stop and recovery](#stop-grace-and-recovery)). Without one, claims go
+  through the bundled `vb` CLI with the same token. In every other mode claims
+  go through `RUNNER_BOARD_CLI`. Request author and paid admission checks still apply.
   See [Daemons trial](daemons.md).
 - `output` is `tailnet` (live view served over Tailscale) or `push` (masked
   gzipped snapshots uploaded to the transcript store while running).
@@ -462,7 +465,8 @@ sessions/<threadId>/<run>.jsonl.gz
 - During startup recovery, a runner with a Sandbox host also lists Sandboxes
   tagged with its `machine` and stops and deletes any active Sandbox tagged
   `owner=ab-runner` and `machine=<this machine>` whose `run` tag is not live in
-  this process. Sandboxes owned by another machine, untagged Sandboxes, and
+  this process. A Sandbox that can't be stopped is logged and doesn't keep the
+  others from being stopped. Sandboxes owned by another machine, untagged Sandboxes, and
   already-stopped Sandboxes are left untouched.
 
 ## Versioning and compatibility rules

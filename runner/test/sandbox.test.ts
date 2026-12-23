@@ -1066,6 +1066,36 @@ describe("stopping and recovering Sandbox runs (ABR-26)", () => {
     expect(stoppedNames).toEqual(["stale-running"])
   })
 
+  it("keeps sweeping when one Sandbox can't be stopped, and doesn't report it as stopped", async () => {
+    const logged: string[] = []
+    const box = (name: string): ListedBox => ({
+      name,
+      status: "running",
+      tags: { owner: "ab-runner", machine: MACHINE, run: `r_${name}` },
+    })
+    const host = new SandboxHost(
+      settings,
+      async () => {
+        throw new Error("not used")
+      },
+      Date.now,
+      (line) => logged.push(line),
+      {
+        list: async () => [box("stuck"), box("next")],
+        stopAndDelete: async (name) => {
+          if (name === "stuck") throw new Error("API unavailable")
+        },
+      }
+    )
+
+    expect(
+      await host.sweepLeftovers({ machine: MACHINE, liveRuns: new Set() })
+    ).toEqual(["next"])
+    expect(logged).toEqual([
+      "leftover Sandbox stuck: stop failed: API unavailable",
+    ])
+  })
+
   it("calls sweepLeftovers during recovery on a replacement runner", async () => {
     const calls: { machine: string; liveRuns: string[] }[] = []
     const w = await setup({

@@ -7,6 +7,9 @@
 import { del, get, put } from "@vercel/blob"
 import type { ClaimStore, SavedClaim } from "./claims"
 
+/** Longest a Blob call may hold up a claim, a renewal or the settling of a run. */
+const BLOB_TIMEOUT_MS = 10_000
+
 export function claimStoreKey(
   machine: string,
   task: string,
@@ -28,13 +31,18 @@ function isSavedClaim(value: unknown): value is SavedClaim {
   )
 }
 
-export function blobClaimStore(token: string, machine: string): ClaimStore {
+export function blobClaimStore(
+  token: string,
+  machine: string,
+  timeoutMs = BLOB_TIMEOUT_MS
+): ClaimStore {
   return {
     async get(task, harness) {
       const result = await get(claimStoreKey(machine, task, harness), {
         token,
         access: "private",
         useCache: false,
+        abortSignal: AbortSignal.timeout(timeoutMs),
       })
       if (!result || result.statusCode !== 200) return null
       const parsed: unknown = await new Response(result.stream).json()
@@ -46,10 +54,14 @@ export function blobClaimStore(token: string, machine: string): ClaimStore {
         token,
         addRandomSuffix: false,
         allowOverwrite: true,
+        abortSignal: AbortSignal.timeout(timeoutMs),
       })
     },
     async delete(task, harness) {
-      await del(claimStoreKey(machine, task, harness), { token })
+      await del(claimStoreKey(machine, task, harness), {
+        token,
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      })
     },
   }
 }

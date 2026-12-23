@@ -16,7 +16,7 @@ from the board.
 | `RUNNER_APP_PROJECT_ID` | (required unless `RUNNER_APP_PRINCIPAL`) | The board app's Vercel project id: requests its production deployment writes for an admin are trusted |
 | `RUNNER_APP_PRINCIPAL` |  | A principal to trust in its place (local boards only) |
 | `RUNNER_ACCEPT_OWN_USER` | `off` | `on` also accepts requests an admin writes as themselves, with no profile. Leave it off while the service user is signed in as an admin |
-| `RUNNER_BOARD_CLI` | `vercel --scope <team> board` | The board CLI for claims; `--scope <team>` is added when it names none |
+| `RUNNER_BOARD_CLI` | `vercel --scope <team> board` | The board CLI for claims; `--scope <team>` is added when it names none. Not used in Sandbox-only mode with a Blob store, where claims go through the SDK |
 | `BOARD_URL` | unset (the team board) | A board on `127.0.0.1` or `localhost`, for development |
 | `AB_RUNNER_UID`, `AB_RUNNER_GID` | `1001`, `1001` | Docker install only, read by `compose.yaml`: the host uid/gid the container runs as. Other than 1001, chown the home volume to it once before the first start |
 
@@ -31,7 +31,7 @@ from the board.
 | `RUNNER_TOOLS_REPO` | unset (no board tools) | The board app's `owner/repo`: kept checked out at its newest main in `<clone>.tools`, for runs' `pnpm task` and `pnpm nit` |
 | `RUNNER_LOG_DIR` | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers |
 | `RUNNER_IDLE_MINUTES` | `45` | Minutes without output before a run is stopped |
-| `RUNNER_GRACE_SECONDS` | `7200` with `compose.yaml`, `30` in the bare image, unset on a host (wait for the runs to end) | On SIGTERM, how long to drain before exiting. The last 15 seconds go to stopping and settling the runs still going |
+| `RUNNER_GRACE_SECONDS` | `7200` with `compose.yaml`, `30` in the bare image, unset on a host (wait for the runs to end) | On SIGTERM, how long until the runner exits. The last 45 seconds go to stopping and settling the runs still going, so with 45 or less they are stopped at once |
 | `RUNNER_PORTABLE` | `on` in the image, unset on a host | `on` skips the per-run bubblewrap boxes: the container is the boundary ([isolation](install.md#isolation-plainly)) |
 
 ## Output and live view
