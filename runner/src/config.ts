@@ -50,8 +50,9 @@ export type RemoteEndpoint =
   | { endpoint: Endpoint; docker: DockerSettings }
 
 export type RunnerConfig = {
-  /** The machine's own endpoint (AB-151). */
+  /** The default endpoint (AB-151). */
   endpoint: Endpoint
+  sandboxOnly: boolean
   /** Other machines and containers this runner dispatches to (AB-158). */
   remotes: RemoteEndpoint[]
   /** Every endpoint this runner offers, its own first (AB-152). */
@@ -220,7 +221,14 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     )
   }
 
-  const blobToken = env.RUNNER_BLOB_TOKEN?.trim() ?? ""
+  // On a hosted Daemon, the variable Vercel sets when a Blob store is connected
+  // to the project stands in, so nobody copies the store's token (ABR-02).
+  const blobToken =
+    env.RUNNER_BLOB_TOKEN?.trim() ||
+    (env.RUNNER_SANDBOX_ONLY?.trim() === "on"
+      ? env.BLOB_READ_WRITE_TOKEN?.trim()
+      : "") ||
+    ""
   const transcriptDir = env.RUNNER_TRANSCRIPT_DIR?.trim() ?? ""
   if (blobToken && !/^vercel_blob_rw_[A-Za-z0-9_]+$/.test(blobToken))
     problems.push(
@@ -255,6 +263,7 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     )
   // Vercel Sandboxes this runner hosts, as a second endpoint (AB-152).
   const sandboxOn = env.RUNNER_SANDBOX?.trim() === "on"
+  const sandboxOnly = env.RUNNER_SANDBOX_ONLY?.trim() === "on"
   const codexRaw = env.RUNNER_SANDBOX_CODEX_CENTS?.trim()
   const codexCents = codexRaw ? Number(codexRaw) : 0
   if (codexRaw && (!/^\d+$/.test(codexRaw) || !validCents(codexCents)))
@@ -275,10 +284,25 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
   if (
     !sandboxOn &&
     Object.keys(env).some(
-      (k) => k.startsWith("RUNNER_SANDBOX_") && env[k]?.trim()
+      (k) =>
+        k !== "RUNNER_SANDBOX_ONLY" &&
+        k.startsWith("RUNNER_SANDBOX_") &&
+        env[k]?.trim()
     )
   )
     problems.push("RUNNER_SANDBOX_* settings need RUNNER_SANDBOX=on")
+  if (sandboxOnly) {
+    if (
+      !sandboxOn ||
+      endpoint.output !== "push" ||
+      listen ||
+      remotes.length ||
+      endpoint.claudeCents
+    )
+      problems.push(
+        "RUNNER_SANDBOX_ONLY=on needs RUNNER_SANDBOX=on, RUNNER_OUTPUT=push, no live-view listener, no remote endpoints and no local paid Claude"
+      )
+  }
   if (endpoint.output === "push" && !blobToken && !transcriptDir)
     problems.push("Push output needs a transcript store")
   if (
@@ -315,9 +339,10 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
   const state = env.XDG_STATE_HOME?.trim() || join(home, ".local", "state")
   return {
     machine,
-    endpoint,
+    endpoint: sandboxOnly ? sandboxEndpoint! : endpoint,
+    sandboxOnly,
     endpoints: [
-      endpoint,
+      ...(!sandboxOnly ? [endpoint] : []),
       ...(sandboxEndpoint ? [sandboxEndpoint] : []),
       ...remotes.map((r) => r.endpoint),
     ],
@@ -335,7 +360,12 @@ export function loadConfig(env: Env, pid: number = process.pid): RunnerConfig {
     ...(toolsRepo ? { toolsRepo } : {}),
     logDir: env.RUNNER_LOG_DIR?.trim() || join(state, "ab-runner", "runs"),
     idleMinutes,
-    boardCli: boardUrl ? localCli(boardUrl) : boardCommand(env, team),
+    boardCli: boardUrl
+      ? localCli(boardUrl)
+      : boardCommand(
+          sandboxOnly ? { ...env, RUNNER_BOARD_CLI: "vb" } : env,
+          team
+        ),
     claudeCommand: env.RUNNER_CLAUDE_COMMAND?.trim() || "claude",
     ...(env.RUNNER_CLAUDE_MODEL?.trim()
       ? { claudeModel: env.RUNNER_CLAUDE_MODEL.trim() }
@@ -392,7 +422,21 @@ function sandboxSettings(
     )
   const teamId = need("RUNNER_SANDBOX_TEAM_ID", /^team_[A-Za-z0-9]+$/)
   const projectId = need("RUNNER_SANDBOX_PROJECT_ID", /^prj_[A-Za-z0-9]+$/)
-  const token = need("RUNNER_SANDBOX_TOKEN")
+  // A hosted Daemon has its project's own rotating identity, which can make
+  // Sandboxes in that project, so it needs no Sandbox token (ABR-02).
+  const ownIdentity =
+    env.RUNNER_SANDBOX_ONLY?.trim() === "on" &&
+    Boolean(value("VERCEL_OIDC_TOKEN_FILE") || value("VERCEL_OIDC_TOKEN")) &&
+    !value("RUNNER_SANDBOX_TOKEN")
+  if (
+    ownIdentity &&
+    value("VERCEL_PROJECT_ID") &&
+    value("VERCEL_PROJECT_ID") !== projectId
+  )
+    problems.push(
+      "Without RUNNER_SANDBOX_TOKEN, RUNNER_SANDBOX_PROJECT_ID must be the Daemon's own project"
+    )
+  const token = ownIdentity ? undefined : need("RUNNER_SANDBOX_TOKEN")
   const github = need("RUNNER_SANDBOX_GITHUB_TOKEN")
   const vercel = need("RUNNER_SANDBOX_BOARD_TOKEN")
   const gitEmail = need("RUNNER_SANDBOX_GIT_EMAIL", /^[^\s@]+@[^\s@]+$/)
@@ -418,7 +462,7 @@ function sandboxSettings(
     ...(image ? { image } : {}),
     teamId,
     projectId,
-    token,
+    ...(token ? { token } : {}),
     vcpus,
     maxMinutes,
     gitName:

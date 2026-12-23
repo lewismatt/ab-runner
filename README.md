@@ -67,6 +67,9 @@ Endpoints, which an admin picks per run:
 - **Vercel Sandbox:** a fresh microVM per run. The runner holds the
   credentials and gives the box only what the run needs.
 
+For an outbound-only Vercel Daemon trial, see [Daemons trial](docs/daemons.md).
+`RUNNER_SANDBOX_ONLY=on` advertises only the Sandbox endpoint and requires push output.
+
 Each endpoint has its own slots, models and price. Paid runs count against a
 monthly cap that starts at $0.
 
@@ -246,6 +249,7 @@ from the board.
 | `RUNNER_CONTROL_LOGIN`                       | unset (controls off)                     | The Tailscale login that may send replies, Stop and Cancel from the live view                                |
 | `RUNNER_BOARD_ORIGIN`                        | (required with the web server on)        | The board app's exact HTTPS origin, allowed to read the live view                                            |
 | `RUNNER_ENDPOINTS`                           | unset                                    | Other endpoints this runner offers (`name@ssh`, `name@docker`), each set by `RUNNER_ENDPOINT_<NAME>_*` |
+| `RUNNER_SANDBOX_ONLY`                        | unset                                    | `on` restricts dispatch to the Sandbox endpoint, with push output and the live-view listener disabled; on a Vercel Daemon the project's identity and connected Blob store can replace `RUNNER_SANDBOX_TOKEN` and `RUNNER_BLOB_TOKEN` |
 | `RUNNER_SANDBOX_TEAM_ID`, `..._PROJECT_ID`   | unset (no Sandbox)                       | Where Vercel Sandbox runs are billed                                                                         |
 
 ## How a run goes
@@ -271,7 +275,9 @@ from the board.
    If the label is written late after a refusal, conditionally cancel that
    request before retrying with a fresh run id. On startup the runner also
    cancels requested or queued labels for runs it finds already refused.
-   Review refusals name the specific failed condition.
+   Review refusals name the specific failed condition. A request without an
+   environment uses the first advertised endpoint, which is `sandbox` in
+   Sandbox-only mode.
 4. For automatic reviews, the runner skips ineligible tasks it already checked
    while the feed is live. Thread activity, registry changes, run finishes,
    feed reconnects, and periodic 15-minute reconciliation clear the skip cache

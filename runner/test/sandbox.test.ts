@@ -17,6 +17,9 @@ import {
 import { parseRunRequest } from "@ab-runner/protocol/runs/records"
 import { runRequestReply } from "@ab-runner/protocol/runs/request"
 import { loadConfig } from "../src/config"
+import { claudeAdapter } from "../src/harness/claude"
+import { codexAdapter } from "../src/harness/codex"
+import { sandboxAdapters } from "../src/sandbox/adapters"
 import {
   assertNoSecrets,
   boxEnv,
@@ -515,6 +518,18 @@ describe("the month's Sandbox ledger (AB-152)", () => {
   })
 })
 
+describe("a Sandbox run's adapters", () => {
+  it("answer with the runner's model lists, so a request naming a model passes preflight (ABR-02)", async () => {
+    const claude = claudeAdapter()
+    const codex = codexAdapter()
+    claude.models = async () => ({ "claude-x": ["low"] })
+    codex.models = async () => ({ "gpt-x": ["high"] })
+    const [boxClaude, boxCodex] = sandboxAdapters({ claude, codex }, {})
+    expect(await boxClaude.models?.()).toEqual({ "claude-x": ["low"] })
+    expect(await boxCodex.models?.()).toEqual({ "gpt-x": ["high"] })
+  })
+})
+
 describe("a runner's Sandbox endpoint configuration (AB-152)", () => {
   const base = {
     RUNNER_MACHINE: "linux1",
@@ -566,6 +581,62 @@ describe("a runner's Sandbox endpoint configuration (AB-152)", () => {
     )
     expect(home.endpoints).toEqual([home.endpoint])
     expect(home.sandbox).toBeNull()
+  })
+
+  it("offers only Sandbox in hosted mode and refuses incompatible settings", () => {
+    const env = { ...base, RUNNER_SANDBOX_ONLY: "on" }
+    const config = loadConfig(env)
+    expect(config.endpoints.map(declarationText)).toEqual([
+      "sandbox:push:0:150",
+    ])
+    expect(config.endpoint).toEqual(config.endpoints[0])
+    expect(config.boardCli).toEqual(["vb", "--scope", "example-team"])
+    for (const override of [
+      { RUNNER_OUTPUT: "tailnet" },
+      { RUNNER_SANDBOX: "off" },
+      { RUNNER_LISTEN: "8081", RUNNER_BOARD_ORIGIN: "https://example.com" },
+      { RUNNER_ENDPOINTS: "host@ssh", RUNNER_ENDPOINT_HOST_HOST: "agent@host" },
+    ]) {
+      expect(() => loadConfig({ ...env, ...override })).toThrow(
+        /RUNNER_SANDBOX_ONLY/
+      )
+    }
+  })
+
+  it("takes a hosted Daemon's connected Blob store and own identity in place of tokens (ABR-02)", () => {
+    const {
+      RUNNER_BLOB_TOKEN: _blob,
+      RUNNER_SANDBOX_TOKEN: _sdk,
+      ...rest
+    } = base
+    const hosted = {
+      ...rest,
+      RUNNER_SANDBOX_ONLY: "on",
+      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_connected",
+      VERCEL_OIDC_TOKEN_FILE: "/run/oidc",
+      VERCEL_PROJECT_ID: "prj_abc",
+    }
+    const config = loadConfig(hosted)
+    expect(config.transcripts).toEqual({
+      kind: "blob",
+      token: "vercel_blob_rw_connected",
+    })
+    expect(config.sandbox).not.toHaveProperty("token")
+    // An explicit token still wins.
+    expect(
+      loadConfig({ ...hosted, RUNNER_SANDBOX_TOKEN: "sdk" }).sandbox?.token
+    ).toBe("sdk")
+    // Its identity only reaches its own project.
+    expect(() =>
+      loadConfig({ ...hosted, VERCEL_PROJECT_ID: "prj_other" })
+    ).toThrow(/Daemon's own project/)
+    // Neither stands in on a runner that isn't Sandbox-only, or with no identity.
+    expect(() => loadConfig({ ...hosted, RUNNER_SANDBOX_ONLY: "" })).toThrow(
+      /RUNNER_SANDBOX_TOKEN/
+    )
+    expect(() => loadConfig({ ...hosted, VERCEL_OIDC_TOKEN_FILE: "" })).toThrow(
+      /RUNNER_SANDBOX_TOKEN/
+    )
   })
 
   it("refuses half a Codex budget, two bases, Sandbox settings without the switch, and sandbox as the machine's own", () => {
@@ -705,6 +776,19 @@ describe("one runner, two endpoints (AB-152)", () => {
     expect(session.labels.status).toBe("finished")
   })
 
+  it("refuses a local request when the runner offers only Sandbox", async () => {
+    const w = await setup({
+      mode: "exit",
+      runner: { endpoints: declarations("sandbox:push:0") },
+    })
+    expect(await w.runner.handle(await requestSandboxRun(w, "home"))).toBe(
+      "refused"
+    )
+    expect(replies(await thread(w), "run-status")[0].text).toContain(
+      "offers no home endpoint"
+    )
+  })
+
   it("refuses a Sandbox request on a runner that offers no Sandbox", async () => {
     const w = await setup({ mode: "exit" })
     expect(await w.runner.handle(await requestSandboxRun(w))).toBe("refused")
@@ -714,77 +798,86 @@ describe("one runner, two endpoints (AB-152)", () => {
 })
 
 describe("a run in a Sandbox, start to finish (AB-152)", () => {
-  it("runs the CLI through the Sandbox, skips the local worktree, and records the time", async () => {
-    const opened: Parameters<SandboxHost["open"]>[0][] = []
-    let closed = 0
-    const recorded: unknown[] = []
-    const prepare = vi.fn()
-    const w = await setup({
-      mode: "exit",
-      runner: {
-        prepareWorktree: prepare,
-        endpoints: declarations("home:tailnet:0,sandbox:tailnet:0"),
-        sandbox: {
-          host: {
-            open: async (input) => {
-              opened.push(input)
-              const workspace = join(w.dir, "box")
-              const run: SandboxRun = {
-                name: "ab-run-test",
-                workspace,
-                handoffScripts: async () => false,
-                // Runs the fake CLI here, with what the real host would give the box.
-                spawn: (command, args, env) =>
-                  spawn(command, args, {
-                    env: {
-                      ...boxEnv(env, settings.brokered, settings.claudeLogin),
-                      PATH: process.env.PATH,
-                      FAKE_MODE: "exit",
-                      FAKE_STREAM: fixture("claude-stream.jsonl"),
-                      FAKE_PROMPT_OUT: join(w.dir, "prompt.json"),
-                      FAKE_ENV_OUT: join(w.dir, "env.json"),
-                    } as unknown as NodeJS.ProcessEnv,
-                    stdio: ["pipe", "pipe", "pipe"],
-                  }) as unknown as SandboxChild,
-                close: async () => {
-                  closed++
-                  return { seconds: 90, activeCpuMs: 30_000 }
-                },
-              }
-              return run
+  it.each([false, true])(
+    "runs the Sandbox CLI and skips the local worktree (Sandbox-only: %s)",
+    async (only) => {
+      const opened: Parameters<SandboxHost["open"]>[0][] = []
+      let closed = 0
+      const recorded: unknown[] = []
+      const prepare = vi.fn()
+      const w = await setup({
+        mode: "exit",
+        runner: {
+          prepareWorktree: prepare,
+          endpoints: declarations(
+            only ? "sandbox:push:0" : "home:tailnet:0,sandbox:tailnet:0"
+          ),
+          sandbox: {
+            host: {
+              open: async (input) => {
+                opened.push(input)
+                const workspace = join(w.dir, "box")
+                const run: SandboxRun = {
+                  name: "ab-run-test",
+                  workspace,
+                  handoffScripts: async () => false,
+                  // Runs the fake CLI here, with what the real host would give the box.
+                  spawn: (command, args, env) =>
+                    spawn(command, args, {
+                      env: {
+                        ...boxEnv(env, settings.brokered, settings.claudeLogin),
+                        PATH: process.env.PATH,
+                        FAKE_MODE: "exit",
+                        FAKE_STREAM: fixture("claude-stream.jsonl"),
+                        FAKE_PROMPT_OUT: join(w.dir, "prompt.json"),
+                        FAKE_ENV_OUT: join(w.dir, "env.json"),
+                      } as unknown as NodeJS.ProcessEnv,
+                      stdio: ["pipe", "pipe", "pipe"],
+                    }) as unknown as SandboxChild,
+                  close: async () => {
+                    closed++
+                    return { seconds: 90, activeCpuMs: 30_000 }
+                  },
+                }
+                return run
+              },
             },
+            recordTime: async (time) => void recorded.push(time),
           },
-          recordTime: async (time) => void recorded.push(time),
         },
-      },
-    })
-    expect(await w.runner.handle(await requestSandboxRun(w))).toBe("queued")
-    await w.runner.idle()
+      })
+      expect(
+        await w.runner.handle(
+          await (only ? requestRun(w) : requestSandboxRun(w))
+        )
+      ).toBe("queued")
+      await w.runner.idle()
 
-    expect(opened[0]).toMatchObject({
-      run: RUN,
-      machine: MACHINE,
-      repo: "example-org/demo",
-      branch: "dm-7-make-the-demo-work",
-    })
-    expect(prepare).not.toHaveBeenCalled()
-    expect(closed).toBe(1)
-    expect(recorded).toEqual([{ seconds: 90, activeCpuMs: 30_000 }])
+      expect(opened[0]).toMatchObject({
+        run: RUN,
+        machine: MACHINE,
+        repo: "example-org/demo",
+        branch: "dm-7-make-the-demo-work",
+      })
+      expect(prepare).not.toHaveBeenCalled()
+      expect(closed).toBe(1)
+      expect(recorded).toEqual([{ seconds: 90, activeCpuMs: 30_000 }])
 
-    const env = JSON.parse(readFileSync(join(w.dir, "env.json"), "utf8"))
-    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
-    expect(env.OPENAI_API_KEY).toBeUndefined()
-    expect(env.RUNNER_SECRET).toBeUndefined()
-    expect(env.GH_TOKEN).toBe(PLACEHOLDER)
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(settings.claudeLogin)
+      const env = JSON.parse(readFileSync(join(w.dir, "env.json"), "utf8"))
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined()
+      expect(env.OPENAI_API_KEY).toBeUndefined()
+      expect(env.RUNNER_SECRET).toBeUndefined()
+      expect(env.GH_TOKEN).toBe(PLACEHOLDER)
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(settings.claudeLogin)
 
-    const t = await thread(w)
-    const [started] = replies(t, "run-status")
-    expect(started.text).toContain("in a Vercel Sandbox")
-    const [session] = replies(t, "session")
-    expect(session.labels.status).toBe("finished")
-    expect(session.text).toContain("Vercel Sandbox: ran 1m, 30s active CPU.")
-  })
+      const t = await thread(w)
+      const [started] = replies(t, "run-status")
+      expect(started.text).toContain("in a Vercel Sandbox")
+      const [session] = replies(t, "session")
+      expect(session.labels.status).toBe("finished")
+      expect(session.text).toContain("Vercel Sandbox: ran 1m, 30s active CPU.")
+    }
+  )
 })
 
 describe("a run on another endpoint through its executor (AB-158)", () => {

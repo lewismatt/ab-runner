@@ -122,8 +122,19 @@ Constraints and semantics:
 - `slots` (optional) gives the endpoint its own concurrency limit (`1` to `16`,
   `MAX_ENDPOINT_SLOTS`). When omitted, runs share the machine's `slots`.
 - A runner advertises up to `8` endpoints (`MAX_ENDPOINTS`), comma-separated in
-  the `endpoint` label, with its own machine first. A run request without
-  `environment` targets the first endpoint.
+  the `endpoint` label, with its own machine first when offered. A run request
+  without `environment` targets the first endpoint.
+- `RUNNER_SANDBOX_ONLY=on` requires `RUNNER_SANDBOX=on`, `RUNNER_OUTPUT=push`,
+  no live-view listener, no SSH or Docker endpoints and no local paid Claude.
+  Its sole declaration is `sandbox:push:0` (with optional paid Codex cents).
+  There, an unset `RUNNER_SANDBOX_TOKEN` means the Daemon project's own identity
+  makes the Sandboxes, and an unset `RUNNER_BLOB_TOKEN` falls back to the
+  connected store's `BLOB_READ_WRITE_TOKEN`.
+  This also permits the hosted Vercel Daemon trial. On a team board both the
+  SDK and bundled `vb` claims CLI authenticate with `RUNNER_SANDBOX_BOARD_TOKEN`
+  so their principal matches the Sandbox CLI. The SDK sends this token only
+  to the Vercel API. Request author and paid admission checks still apply.
+  See [Daemons trial](daemons.md).
 - `output` is `tailnet` (live view served over Tailscale) or `push` (masked
   gzipped snapshots uploaded to the transcript store while running).
 - **Billing:** Claude is `paid` when `claudeCents > 0`. In `sandbox` and

@@ -1,6 +1,8 @@
 # Build from the repository root: docker build -f runner/Dockerfile .
 # No checkout or login state in the final stage; sign-ins live in the
-# /home/agent volume (see compose.yaml).
+# /home/agent volume (see compose.yaml). The Daemons trial (vercel.json)
+# uses this same image with runtime-only credentials and Sandbox-only dispatch.
+# Do not declare build args for deployment secrets.
 FROM node:24-bookworm-slim AS package
 WORKDIR /src
 RUN npm install -g pnpm@11.25.0

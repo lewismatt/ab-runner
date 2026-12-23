@@ -259,10 +259,54 @@ describe("the runner's configuration", () => {
 describe("where the runner's board handle points", () => {
   afterEach(() => vi.unstubAllEnvs())
 
-  it("never runs on Vercel", () => {
+  it("refuses Vercel outside the Sandbox-only trial", () => {
     expect(() => createTeamHandle({ VERCEL: "1" }, "example-team")).toThrow(
       RunnerConfigError
     )
+  })
+
+  it("requires an explicit board token for the hosted trial", () => {
+    expect(() =>
+      createTeamHandle({ VERCEL: "1" }, "example-team", true)
+    ).toThrow(/RUNNER_SANDBOX_BOARD_TOKEN/)
+    expect(() =>
+      createTeamHandle(
+        { VERCEL: "1", RUNNER_SANDBOX_BOARD_TOKEN: "fake-token" },
+        "example-team",
+        true
+      )
+    ).not.toThrow()
+  })
+
+  it("uses the Sandbox board token ahead of deployment OIDC for SDK calls", async () => {
+    vi.stubEnv("BOARD_URL", undefined)
+    vi.stubEnv("VERCEL", "1")
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "fake-deployment-token")
+    const send = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({ error: { code: "forbidden", message: "fake" } }),
+          { status: 403 }
+        )
+    )
+    vi.stubGlobal("fetch", send)
+    try {
+      const board = createTeamHandle(
+        { VERCEL: "1", RUNNER_SANDBOX_BOARD_TOKEN: "fake-user-token" },
+        "example-team",
+        true
+      )
+      await expect(board.threads({ channel: "example/work" })).rejects.toThrow()
+      expect(send).toHaveBeenCalled()
+      const [input, init] = send.mock.calls[0]
+      expect(new URL(String(input)).origin).toBe("https://api.vercel.com")
+      expect(new Headers(init?.headers).get("authorization")).toBe(
+        "Bearer fake-user-token"
+      )
+      expect(init?.redirect).toBe("error")
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it.each([
