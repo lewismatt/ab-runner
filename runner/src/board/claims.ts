@@ -224,10 +224,52 @@ export function cliClaims(
 const codeOf = (error: unknown) =>
   error instanceof BoardError ? error.code : undefined
 
-/** Claims held in this process through the SDK: tests and local development. */
-export function sdkClaims(team: Board): Claims {
+/** The epoch, secret token and lease expiry of a claim held via the SDK. */
+export type SavedClaim = {
+  epoch: number
+  token: string
+  until: string
+}
+
+/** Persistent backing for SDK claims across restarts on ephemeral hosts. */
+export interface ClaimStore {
+  get(task: string, harness: string): Promise<SavedClaim | null>
+  put(task: string, harness: string, claim: SavedClaim): Promise<void>
+  delete(task: string, harness: string): Promise<void>
+}
+
+export type SdkClaimsOptions = {
+  store?: ClaimStore
+  log?: (line: string) => void
+}
+
+/** Claims held in this process through the SDK: tests, local dev, and Sandbox-only Daemons. */
+export function sdkClaims(team: Board, options: SdkClaimsOptions = {}): Claims {
+  const { store, log = () => {} } = options
   const held = new Map<string, ClaimedTask>()
   const key = (task: string, harness: string) => `${task}\u0000${harness}`
+  const save = async (task: string, harness: string, claim: ClaimedTask) => {
+    if (!store) return
+    await store
+      .put(task, harness, {
+        epoch: claim.epoch,
+        token: claim.token,
+        until: claim.until,
+      })
+      .catch((error) =>
+        log(`claim store: saving ${task} (${harness}) failed: ${String(error)}`)
+      )
+  }
+  const remove = async (task: string, harness: string) => {
+    if (!store) return
+    await store
+      .delete(task, harness)
+      .catch((error) =>
+        log(
+          `claim store: deleting ${task} (${harness}) failed: ${String(error)}`
+        )
+      )
+  }
   const settle = async (
     task: string,
     harness: string,
@@ -237,11 +279,15 @@ export function sdkClaims(team: Board): Claims {
     if (!claim) return "lost"
     try {
       const next = await act(claim)
-      if (next) held.set(key(task, harness), next)
+      if (next) {
+        held.set(key(task, harness), next)
+        await save(task, harness, next)
+      }
       return "ok"
     } catch (error) {
       if (LOST.includes(codeOf(error) ?? "")) {
         held.delete(key(task, harness))
+        await remove(task, harness)
         return "lost"
       }
       throw error
@@ -252,6 +298,7 @@ export function sdkClaims(team: Board): Claims {
       try {
         const claim = await team.as(harness).tasks.claim(task, { lease })
         held.set(key(task, harness), claim)
+        await save(task, harness, claim)
         return "ok"
       } catch (error) {
         if (TAKEN.includes(codeOf(error) ?? "")) return "taken"
@@ -261,11 +308,37 @@ export function sdkClaims(team: Board): Claims {
     renew: (task, harness, lease) =>
       settle(task, harness, (claim) => claim.renew(lease)),
     async release(task, harness) {
-      const outcome = await settle(task, harness, async (claim) => {
-        await claim.release()
+      const inMemory = held.get(key(task, harness))
+      if (inMemory) {
+        const outcome = await settle(task, harness, async (claim) => {
+          await claim.release()
+        })
+        held.delete(key(task, harness))
+        await remove(task, harness)
+        return outcome
+      }
+      if (!store) return "lost"
+      const saved = await store.get(task, harness).catch((error) => {
+        log(
+          `claim store: reading ${task} (${harness}) failed: ${String(error)}`
+        )
+        return null
       })
-      held.delete(key(task, harness))
-      return outcome
+      if (!saved) return "lost"
+      try {
+        await team
+          .as(harness)
+          .tasks.held(task, { epoch: saved.epoch, token: saved.token })
+          .release()
+        await remove(task, harness)
+        return "ok"
+      } catch (error) {
+        if (LOST.includes(codeOf(error) ?? "")) {
+          await remove(task, harness)
+          return "lost"
+        }
+        throw error
+      }
     },
     granted: (task, harness) => held.get(key(task, harness))?.until,
   }

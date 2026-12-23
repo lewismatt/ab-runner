@@ -47,7 +47,7 @@ to GitHub.
 
 Daemons is a [Public Beta](https://vercel.com/docs/daemons). The trial uses the
 same Linux amd64 image as Docker Compose. `vercel.json` declares one named
-Daemon in `iad1` with 1 GiB memory, a loopback liveness probe and 75 seconds
+Daemon in `iad1` with 1 GiB memory, a loopback liveness probe and 120 seconds
 termination grace. Its configured instance count is **zero**. The operator
 must approve both a paid instance and storage of the credentials before
 linking a dedicated project, adding secrets or deploying it. The dedicated
@@ -56,11 +56,15 @@ separate from the board app's deployments.
 
 The command fixes `RUNNER_SANDBOX_ONLY=on`, `RUNNER_SANDBOX=on`,
 `RUNNER_OUTPUT=push`, `RUNNER_LISTEN=off`, `RUNNER_HEALTH_PORT=8080` and
-`RUNNER_GRACE_SECONDS=60`. It runs Node as the image's unprivileged user via
-tini. The Daemon accepts no public incoming connections; the health probe
-runs inside the instance. Requests without an endpoint choose Sandbox; named
-local, SSH or Docker endpoints are refused. Keep the machine's slot count at
-one for the trial.
+`RUNNER_GRACE_SECONDS=105`. It runs Node as the image's unprivileged user via
+tini. On `SIGTERM`, the runner drains for up to 60 seconds, then reserves
+45 seconds (`SETTLE_GRACE_MS`) to stop active CLIs, stop and delete their
+Sandboxes, release claims, clear `wip`, upload transcripts and post closing
+`kind=session` replies before exiting. Vercel's 120 second termination grace
+leaves 15 seconds of margin after the runner's deadline. The Daemon accepts no
+public incoming connections; the health probe runs inside the instance.
+Requests without an endpoint choose Sandbox; named local, SSH or Docker
+endpoints are refused. Keep the machine's slot count at one for the trial.
 
 ## Cost estimate
 
@@ -135,9 +139,11 @@ credentials in image layers, committed `.env` files, CLI arguments or logs.
 4. Stop or restart the Daemon with an idle run queue, then with a disposable
    run in progress. Measure signal-to-exit time, board state, transcript
    checkpoint, claim release and Sandbox cleanup. Vercel logs should show
-   SIGTERM; Node stops admission, drains for up to 45s, then starts forced
-   settlement and exits within 60s. Vercel's 75s deadline leaves shutdown
-   margin. A replacement reconciles unfinished runs by machine name.
+   SIGTERM; Node stops admission, drains for up to 60s, then reserves 45s for
+   forced settlement and exits within 105s. Vercel's 120s deadline leaves
+   shutdown margin. A replacement reconciles unfinished runs by machine name,
+   releases stale claims using the saved claim proof in Blob, and stops
+   leftover Sandboxes tagged with its own machine whose run is no longer live.
 5. For an ordinary rollout, wait for current runs to finish, scale to zero,
    confirm the old instance has exited, and deploy the new image. Scale to
    one after checking the production deployment. Vercel can overlap old and

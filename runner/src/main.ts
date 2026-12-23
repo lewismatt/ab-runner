@@ -25,10 +25,11 @@ import { antigravityAdapter } from "./harness/antigravity"
 import { claudeAdapter } from "./harness/claude"
 import { codexAdapter } from "./harness/codex"
 import { grokAdapter } from "./harness/grok"
-import { cliClaims, createTeamHandle, RunnerBoard } from "./board"
+import { cliClaims, createTeamHandle, RunnerBoard, sdkClaims } from "./board"
+import { blobClaimStore } from "./board/claim-store"
 import { CLAIM_TIMEOUT_MS } from "./board/claims"
 import { loadConfig } from "./config"
-import { machineShuttingDown } from "./shutdown"
+import { drainDeadlineMs, machineShuttingDown } from "./shutdown"
 import { prepareTools } from "./tools"
 import { prepareWorktree } from "./worktree"
 import { execFile, execWithTimeout } from "./exec"
@@ -87,24 +88,36 @@ delete process.env.LISTEN_FDNAMES
 delete process.env.BLOB_READ_WRITE_TOKEN
 
 const team = createTeamHandle(process.env, config.team, config.sandboxOnly)
+const useBlobClaims =
+  config.sandboxOnly &&
+  !process.env.BOARD_URL &&
+  config.transcripts?.kind === "blob"
 const board = new RunnerBoard(team, {
   profile: config.profile,
-  claims: cliClaims(
-    config.boardCli,
-    config.sandboxOnly && !process.env.BOARD_URL
-      ? (command, args) =>
-          execFile(command, args, {
-            timeoutMs: CLAIM_TIMEOUT_MS,
-            env: {
-              // vb must use the same user token as the SDK and the Sandbox CLI.
-              VERCEL: "",
-              VERCEL_OIDC_TOKEN: "",
-              VERCEL_OIDC_TOKEN_FILE: "",
-              BOARD_TOKEN: config.sandbox!.brokered.vercel!,
-            },
-          })
-      : undefined
-  ),
+  claims: useBlobClaims
+    ? sdkClaims(team, {
+        store: blobClaimStore(
+          (config.transcripts as { kind: "blob"; token: string }).token,
+          config.machine
+        ),
+        log: (line) => console.log(line),
+      })
+    : cliClaims(
+        config.boardCli,
+        config.sandboxOnly && !process.env.BOARD_URL
+          ? (command, args) =>
+              execFile(command, args, {
+                timeoutMs: CLAIM_TIMEOUT_MS,
+                env: {
+                  // vb must use the same user token as the SDK and the Sandbox CLI.
+                  VERCEL: "",
+                  VERCEL_OIDC_TOKEN: "",
+                  VERCEL_OIDC_TOKEN_FILE: "",
+                  BOARD_TOKEN: config.sandbox!.brokered.vercel!,
+                },
+              })
+          : undefined
+      ),
 })
 
 const transcripts = new Transcripts({
@@ -337,10 +350,7 @@ let draining = false
 async function drainThenExit(signal: string) {
   if (config.graceMs) {
     const grace = config.graceMs
-    setTimeout(
-      () => stopNow("drain deadline"),
-      Math.max(0, grace - 15000)
-    ).unref()
+    setTimeout(() => stopNow("drain deadline"), drainDeadlineMs(grace)).unref()
     setTimeout(() => process.exit(1), grace).unref()
   }
   const drain = runner.drain()

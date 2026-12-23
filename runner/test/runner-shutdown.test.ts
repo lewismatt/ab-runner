@@ -1,8 +1,13 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { authorOf } from "../src/board"
-import { machineShuttingDown } from "../src/shutdown"
+import { authorOf, RunnerBoard, sdkClaims } from "../src/board"
+import type { ClaimStore, SavedClaim } from "../src/board/claims"
+import {
+  drainDeadlineMs,
+  machineShuttingDown,
+  SETTLE_GRACE_MS,
+} from "../src/shutdown"
 import {
   MACHINE,
   RUN,
@@ -365,5 +370,198 @@ describe("machineShuttingDown (AB-78)", () => {
     expect(
       await machineShuttingDown(hangs, { ...opts, underSystemd: false })
     ).toBe(false)
+  })
+})
+
+describe("drainDeadlineMs (ABR-26)", () => {
+  it("reserves SETTLE_GRACE_MS before hard exit and never goes negative", () => {
+    expect(drainDeadlineMs(105_000)).toBe(105_000 - SETTLE_GRACE_MS)
+    expect(drainDeadlineMs(60_000)).toBe(60_000 - SETTLE_GRACE_MS)
+    expect(drainDeadlineMs(SETTLE_GRACE_MS)).toBe(0)
+    expect(drainDeadlineMs(30_000)).toBe(0)
+  })
+})
+
+describe("ephemeral claim token recovery (ABR-26)", () => {
+  const memoryClaimStore = (): ClaimStore & {
+    entries: Map<string, SavedClaim>
+  } => {
+    const entries = new Map<string, SavedClaim>()
+    const key = (task: string, harness: string) => `${task}\u0000${harness}`
+    return {
+      entries,
+      get: async (task, harness) => entries.get(key(task, harness)) ?? null,
+      put: async (task, harness, claim) => {
+        entries.set(key(task, harness), claim)
+      },
+      delete: async (task, harness) => {
+        entries.delete(key(task, harness))
+      },
+    }
+  }
+
+  it("releases a dead runner's claim using the saved proof and deletes it", async () => {
+    const store = memoryClaimStore()
+    const w = await setup({ mode: "exit" })
+    const oldClaims = sdkClaims(w.memory.team, { store })
+    expect(await oldClaims.claim(w.taskId, "claude", 3600)).toBe("ok")
+    expect(store.entries.size).toBe(1)
+
+    await w.memory.team.as("claude").label(w.taskId, {
+      set: { wip: "claude", "wip-until": "2099-01-01T00:00:00.000Z" },
+    })
+    await w.memory.board.reply(w.taskId, "Started", {
+      kind: "run-status",
+      run: RUN,
+      status: "started",
+    })
+    await w.memory.team.label(w.taskId, {
+      set: { run: `waiting:${MACHINE}/claude:${RUN}` },
+    })
+
+    // Fresh RunnerBoard simulates a replacement instance with empty memory.
+    const freshBoard = new RunnerBoard(w.memory.team, {
+      profile: `runner-${MACHINE}`,
+      claims: sdkClaims(w.memory.team, { store }),
+    })
+    // Swap the board on the replacement runner via a new Runner instance.
+    const { Runner } = await import("../src/runner")
+    const replacement = new Runner({
+      board: freshBoard,
+      machine: MACHINE,
+      adapters: [],
+      harnesses: ["claude"],
+      appPrincipal: "board:client",
+      team: "demo",
+      acceptOwnUser: false,
+      logDir: join(w.dir, "logs"),
+      reposDir: join(w.dir, "repos"),
+      leaseSeconds: 3600,
+      renewMs: 60_000,
+      idleMs: 60_000,
+      killGraceMs: 500,
+      prepareWorktree: async () => {},
+    })
+    await replacement.recover()
+
+    const t = await thread(w)
+    expect(t.message.task?.state).toBe("ready")
+    expect(t.message.labels.wip).toBeUndefined()
+    expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
+    expect(store.entries.size).toBe(0)
+    const [session] = replies(t, "session")
+    expect(session.labels.status).toBe("stopped")
+    expect(session.text).toContain("released the task when it started again")
+  })
+
+  it("settles the run and never steals a live claim when the saved token is stale or lost", async () => {
+    const store = memoryClaimStore()
+    const w = await setup({ mode: "exit" })
+
+    // Old claim saved, released, then a newer claim took over (higher epoch).
+    const oldClaim = await w.memory.team
+      .as("claude")
+      .tasks.claim(w.taskId, { lease: 3600 })
+    await store.put(w.taskId, "claude", {
+      epoch: oldClaim.epoch,
+      token: oldClaim.token,
+      until: oldClaim.until,
+    })
+    await oldClaim.release()
+    const liveClaim = await w.memory.team
+      .as("claude")
+      .tasks.claim(w.taskId, { lease: 3600 })
+
+    await w.memory.team.as("claude").label(w.taskId, {
+      set: { wip: "claude", "wip-until": "2099-01-01T00:00:00.000Z" },
+    })
+    await w.memory.board.reply(w.taskId, "Started", {
+      kind: "run-status",
+      run: RUN,
+      status: "started",
+    })
+    await w.memory.team.label(w.taskId, {
+      set: { run: `waiting:${MACHINE}/claude:${RUN}` },
+    })
+
+    const freshBoard = new RunnerBoard(w.memory.team, {
+      profile: `runner-${MACHINE}`,
+      claims: sdkClaims(w.memory.team, { store }),
+    })
+    const { Runner } = await import("../src/runner")
+    const replacement = new Runner({
+      board: freshBoard,
+      machine: MACHINE,
+      adapters: [],
+      harnesses: ["claude"],
+      appPrincipal: "board:client",
+      team: "demo",
+      acceptOwnUser: false,
+      logDir: join(w.dir, "logs"),
+      reposDir: join(w.dir, "repos"),
+      leaseSeconds: 3600,
+      renewMs: 60_000,
+      idleMs: 60_000,
+      killGraceMs: 500,
+      prepareWorktree: async () => {},
+    })
+    await replacement.recover()
+
+    const t = await thread(w)
+    expect(t.message.task?.state).toBe("claimed")
+    expect(t.message.task?.epoch).toBe(liveClaim.epoch)
+    expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
+    expect(store.entries.size).toBe(0)
+    const [session] = replies(t, "session")
+    expect(session.labels.status).toBe("stopped")
+    expect(session.text).toContain("claim token unavailable")
+    await liveClaim.release()
+  })
+
+  it("settles the run and reports the unavailable token when no store entry exists", async () => {
+    const store = memoryClaimStore()
+    const w = await setup({ mode: "exit" })
+    await w.memory.team.as("claude").tasks.claim(w.taskId, { lease: 3600 })
+    await w.memory.team.as("claude").label(w.taskId, {
+      set: { wip: "claude", "wip-until": "2099-01-01T00:00:00.000Z" },
+    })
+    await w.memory.board.reply(w.taskId, "Started", {
+      kind: "run-status",
+      run: RUN,
+      status: "started",
+    })
+    await w.memory.team.label(w.taskId, {
+      set: { run: `running:${MACHINE}/claude:${RUN}` },
+    })
+
+    const freshBoard = new RunnerBoard(w.memory.team, {
+      profile: `runner-${MACHINE}`,
+      claims: sdkClaims(w.memory.team, { store }),
+    })
+    const { Runner } = await import("../src/runner")
+    const replacement = new Runner({
+      board: freshBoard,
+      machine: MACHINE,
+      adapters: [],
+      harnesses: ["claude"],
+      appPrincipal: "board:client",
+      team: "demo",
+      acceptOwnUser: false,
+      logDir: join(w.dir, "logs"),
+      reposDir: join(w.dir, "repos"),
+      leaseSeconds: 3600,
+      renewMs: 60_000,
+      idleMs: 60_000,
+      killGraceMs: 500,
+      prepareWorktree: async () => {},
+    })
+    await replacement.recover()
+
+    const t = await thread(w)
+    expect(t.message.task?.state).toBe("claimed")
+    expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
+    const [session] = replies(t, "session")
+    expect(session.labels.status).toBe("stopped")
+    expect(session.text).toContain("claim token unavailable")
   })
 })

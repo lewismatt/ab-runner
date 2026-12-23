@@ -438,6 +438,33 @@ sessions/<threadId>/<run>.jsonl.gz
   the runner's daily sweep according to the `kind=config` thread's `retention`
   label.
 
+## Stop, grace, and recovery
+
+- On `SIGTERM` or `SIGINT`, the runner stops accepting new runs and drains live
+  runs. When `RUNNER_GRACE_SECONDS` is set, it reserves 45 seconds
+  (`SETTLE_GRACE_MS`) before its hard exit to force live runs to stop and
+  settle (`killGraceMs` is 10 seconds, leaving 35 seconds for stopping
+  Sandboxes, releasing claims, clearing `wip`, uploading transcripts, and
+  posting `kind=session`). If `RUNNER_GRACE_SECONDS` is 45 seconds or less, the
+  runner stops live runs immediately on signal.
+- In Sandbox-only mode with a private Blob store configured, the runner holds
+  claims through the board SDK and persists each claim's `{ epoch, token, until }`
+  under `claims/<machine>/<task>/<harness>.json` in the private store (deleted
+  on release or loss).
+- On startup, a replacement runner settles any run whose `run` label is still
+  in a live state (`running`, `waiting`, `limited`) for its own `machine`: it
+  clears `wip`/`wip-until` (guarded by label conditions), releases the claim
+  with the saved `{ epoch, token }` via `tasks.held(id, proof).release()` (so a
+  claim held by another live run is rejected with `claim_lost` and never
+  stolen), posts `run-status=stopped` and `kind=session`, and moves `run` to
+  `stopped`. If no claim token is available, the run is still settled and the
+  session reply notes that the task stays claimed until its lease expires.
+- During startup recovery, a runner with a Sandbox host also lists Sandboxes
+  tagged with its `machine` and stops and deletes any active Sandbox tagged
+  `owner=ab-runner` and `machine=<this machine>` whose `run` tag is not live in
+  this process. Sandboxes owned by another machine, untagged Sandboxes, and
+  already-stopped Sandboxes are left untouched.
+
 ## Versioning and compatibility rules
 
 Control planes and runners deploy independently, so every change to this
