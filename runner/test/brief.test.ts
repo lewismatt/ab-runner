@@ -1,7 +1,8 @@
 /**
  * The run brief (AB-111, DESIGN §14.3 step 5): what an agent the runner
  * starts reads first. Focused assertions hold its wording and order; the size
- * test holds it to at most 40% of the run prompt it replaced (preamble + handoff prompt).
+ * test holds it to about 40% of the run prompt it replaced (preamble + handoff prompt); a review
+ * gets 41%, for the thread command and the check's team (ABR-29).
  */
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -81,14 +82,40 @@ describe("the brief's tool check (AB-137)", () => {
     const runner = join(import.meta.dirname, "..")
     for (const scripts of [true, false])
       expect(runFacts({ ...context, harness: "codex", scripts })).toContain(
-        `pnpm --config.verify-deps-before-run=false --dir ${runner} start --check --harnesses codex`
+        `RUNNER_TEAM=example-team pnpm --config.verify-deps-before-run=false --dir ${runner} start --check --harnesses codex`
       )
   })
 
   it("quotes an odd path and leaves out an unsafe harness name", () => {
-    expect(checkCommand("$(x)", "/srv/my repo's/runner")).toBe(
+    expect(
+      checkCommand({ harness: "$(x)", team: "$(y)" }, "/srv/my repo's/runner")
+    ).toBe(
       `pnpm --config.verify-deps-before-run=false --dir '/srv/my repo'\\''s/runner' start --check`
     )
+  })
+})
+
+describe("the brief's board access (ABR-29)", () => {
+  it("gives the check what a run's environment lacks", () => {
+    expect(
+      checkCommand(
+        { harness: "codex", team: "example-team", portable: true },
+        "/opt/board/runner"
+      )
+    ).toMatch(/^RUNNER_TEAM=example-team RUNNER_PORTABLE=on pnpm /)
+  })
+
+  boardTest("gives the exact command to read the thread", async ({ team }) => {
+    const cases: Record<string, string>[] = [{}, { stage: "review", pr: PR }]
+    for (const labels of cases) {
+      const id = await minimal(team, labels)
+      const { task } = await load(team, id)
+      const brief = buildRunPrompt(task, project, context)
+      expect(brief).toContain(
+        `- **Thread:** \`vercel --scope example-team board read ${id}\``
+      )
+      expect(brief).not.toContain("--channel")
+    }
   })
 })
 
@@ -139,7 +166,7 @@ describe("the run brief", () => {
       const { task } = await load(team, id)
       const brief = buildRunPrompt(task, project, context, "/opt/board/runner")
 
-      expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BEFORE.review * 0.4)
+      expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BEFORE.review * 0.41)
       expect(brief).toContain(`pnpm review --id ${id} --as claude`)
       // Deferred nits go to the nits batch before the verdict (AB-140, AB-138).
       expect(brief).toContain('pnpm nit --team --as claude -- "file:line')
