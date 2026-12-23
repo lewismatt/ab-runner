@@ -169,13 +169,15 @@ export function socketHealth(
  * Whether the board app can open runs' files, diffs and artifacts here
  * (ABR-28). This process isn't Tailscale, so a runner that serves them
  * answers it 403. The `tailscale serve` mapping is the host's, unseen here.
+ * Null in a run's own check, whose environment has no runner settings to read.
  */
 async function checkFiles(
   base: Env,
   succeeds: NonNullable<CheckDeps["succeeds"]>,
   askSocket: (path: string) => Promise<number | null>,
   exists: (path: string) => boolean
-): Promise<CheckResult> {
+): Promise<CheckResult | null> {
+  if (!base.RUNNER_MACHINE?.trim()) return null
   const listen = base.RUNNER_LISTEN?.trim() ?? ""
   const result = (
     status: CheckStatus,

@@ -467,9 +467,14 @@ describe("portable (container) fix text (ABR-10)", () => {
 })
 
 describe("whether files are served (ABR-28)", () => {
-  const container = {
+  const unset = {
     HOME: "/home/agent",
+    RUNNER_MACHINE: "linux1",
+    RUNNER_TEAM: "your-team",
     RUNNER_PORTABLE: "on",
+  }
+  const container = {
+    ...unset,
     RUNNER_LISTEN: "unix:/home/agent/web.sock",
     RUNNER_BOARD_ORIGIN: "https://board.example.com",
   }
@@ -486,7 +491,7 @@ describe("whether files are served (ABR-28)", () => {
   }
 
   it("says they aren't, without failing, when nothing is configured", async () => {
-    const off = await files({ HOME: "/home/agent", RUNNER_PORTABLE: "on" })
+    const off = await files(unset)
     expect(off).toMatchObject({ ok: true, status: "optional" })
     expect(off.message).toContain("aren't served")
     expect(off.fix).toContain("docs/install.md")
@@ -529,6 +534,14 @@ describe("whether files are served (ABR-28)", () => {
         succeeds: async (command: string) => command !== "/usr/bin/python3",
       })
     ).toMatchObject({ ok: false, message: expect.stringContaining("python3") })
+  })
+
+  it("says nothing in a run, which can't see the runner's settings", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_TEAM: "your-team" },
+      okDeps
+    )
+    expect(report.results.map((r) => r.name)).not.toContain("files")
   })
 
   it("asks a real socket for its status only", async () => {
