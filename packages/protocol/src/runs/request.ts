@@ -81,7 +81,7 @@ export function reviewRefusal(
     return `The task must have agent review (current policy: ${task.reviewPolicy ?? "unset"}).`
   if (!task.latestHandoff)
     return "The task has no kind=handoff reply naming its last implementer. Ask the implementer to post a handoff."
-  const author = task.latestHandoff?.author
+  const author = task.latestHandoff.author
   if (implementerName(author) === null)
     return "The latest handoff has no identifiable author."
   if (isLastImplementer(author, harness))

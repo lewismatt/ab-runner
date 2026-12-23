@@ -105,7 +105,7 @@ describe("the run brief", () => {
   boardTest("implement: lean, ordered, no setup", async ({ team }) => {
     const id = await minimal(team)
     const { task } = await load(team, id)
-    const brief = buildRunPrompt(task, project, context)
+    const brief = buildRunPrompt(task, project, context, "/opt/board/runner")
 
     expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BEFORE.implement * 0.4)
 
@@ -137,7 +137,7 @@ describe("the run brief", () => {
     async ({ team }) => {
       const id = await minimal(team, { stage: "review", pr: PR })
       const { task } = await load(team, id)
-      const brief = buildRunPrompt(task, project, context)
+      const brief = buildRunPrompt(task, project, context, "/opt/board/runner")
 
       expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BEFORE.review * 0.4)
       expect(brief).toContain(`pnpm review --id ${id} --as claude`)

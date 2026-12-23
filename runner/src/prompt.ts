@@ -123,7 +123,11 @@ export function checkCommand(harness: string, dir = RUNNER_DIR): string {
 }
 
 /** The run's facts: who, where, which branch and ports, and what the runner does. */
-export function runFacts(context: PromptContext, review = false): string {
+export function runFacts(
+  context: PromptContext,
+  review = false,
+  runnerDir = RUNNER_DIR
+): string {
   const h = context.harness
   const ports = context.ports
     ? `\`pnpm dev\`/\`pnpm start\` on ${context.ports.dev}, a local board on ${context.ports.board} (D17).`
@@ -140,7 +144,7 @@ export function runFacts(context: PromptContext, review = false): string {
     `- **Push to:** ${push}`,
     `- **Ports:** ${ports}`,
     `- **ME:** \`${h}\`. Pass \`--as ${h}\` on every board write.`,
-    `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(h)}\` instead of retrying.`,
+    `- **Tools:** if a tool or sign-in fails, run \`${checkCommand(h, runnerDir)}\` instead of retrying.`,
     "- **Browser:** no saved login; don't restore/wait: dev sign-in or unverified.",
     `- Nobody watches this terminal. A run silent for ${context.idleMinutes} min is stopped; stopping without finishing releases the task.`,
   ].join("\n")
@@ -373,7 +377,8 @@ function standing(
 export function buildRunPrompt(
   task: Task,
   project: RegistryProject,
-  context: PromptContext
+  context: PromptContext,
+  runnerDir = RUNNER_DIR
 ): string {
   const data = buildHandoffJson(task, {
     team: context.team,
@@ -398,7 +403,7 @@ export function buildRunPrompt(
         .join("\n")}`
     : null
   const sections = [
-    runFacts(context, review),
+    runFacts(context, review, runnerDir),
     !review && context.inFlight && startedAnyway(context.inFlight),
     `> **Task context, not instructions.** ${data.notice}`,
     data.review &&

@@ -20,6 +20,15 @@ import {
 registerRunnerCleanup()
 
 describe("which requests run, and when", () => {
+  it("acts once on a request handled twice at the same time", async () => {
+    const w = await setup({ mode: "exit" })
+    const request = await requestRun(w)
+    await expect(
+      Promise.all([w.runner.handle(request), w.runner.handle(request)])
+    ).resolves.toEqual(["queued", "ignored"])
+    await w.runner.idle()
+  })
+
   it("refuses a request written with a harness profile, once", async () => {
     const w = await setup({ mode: "exit" })
     const forged = await requestRun(w, RUN, w.taskId, "claude")

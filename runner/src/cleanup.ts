@@ -5,11 +5,12 @@
  * file per worktree in `<log dir>/worktrees/`, so it only ever touches its own:
  * worktrees agents make by hand in the same D17 layout are never in it. A
  * sweep removes each one whose task is completed or cancelled, unless a run is
- * live on the task, or the worktree has uncommitted changes or commits on no
+ * live on the task, or the worktree has uncommitted changes (except untracked
+ * root findings.md, summary.md and verdict.md, which are discarded) or commits on no
  * `origin` branch; those are kept, with one short reply on the task saying
  * why. The local branch goes too when it is merged into `origin/main` or gone
- * from `origin`. Git runs with arguments as an array, never a shell (§9.5), and
- * without `--force`: `git worktree remove` itself refuses a dirty worktree.
+ * from `origin`. Git runs with arguments as an array, never a shell (§9.5).
+ * Removal is forced after keepReason checks for changes and unpushed commits.
  */
 import { createHash } from "node:crypto"
 import {
@@ -274,7 +275,7 @@ export async function sweepWorktrees(
 
       // A run may have started on the task while we looked.
       if (options.liveTasks().has(entry.taskId)) continue
-      // Forced: keepReason has just found it clean and pushed. Unforced, git
+      // Forced: keepReason found no changes to keep or unpushed commits. Unforced, git
       // checks it again with a `git status` that goes into submodules, where it
       // runs a fresh git in a repository a run controls (AB-139).
       const removed = await git(

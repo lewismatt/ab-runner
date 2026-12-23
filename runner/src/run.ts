@@ -6,24 +6,12 @@
  */
 import type { Env, Exec } from "./exec"
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
-import {
-  limitsProblem,
-  profileMatches,
-  SKILLS,
-  type AgentProfile,
-} from "@ab-runner/protocol/runs/profiles"
+import type { AgentProfile } from "@ab-runner/protocol/runs/profiles"
 import type { DispatchMode } from "@ab-runner/protocol/runs/policy"
 import { createInterface } from "node:readline"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { supported } from "@ab-runner/protocol/runs/models"
-import { requestedLabel, reviewRefusal } from "@ab-runner/protocol/runs/request"
-import { buildHandoffJson } from "@ab-runner/protocol/handoff"
-import type { Task } from "@ab-runner/protocol/tasks"
 import {
-  formatRunLabel,
-  parseRunLabel,
   runStatusLabels,
   sessionLabels,
   type RunRequest,
@@ -32,26 +20,14 @@ import {
   type SessionRecord,
   type SessionStatus,
 } from "@ab-runner/protocol/runs/records"
-import {
-  transcriptRoute,
-  transcriptWords,
-} from "@ab-runner/protocol/runs/transcripts"
-import {
-  authorOf,
-  isBoardError,
-  type MessageView,
-  type RunnerBoard,
-  type ThreadRead,
-} from "./board"
+import { transcriptRoute } from "@ab-runner/protocol/runs/transcripts"
+import { isBoardError, type RunnerBoard, type ThreadRead } from "./board"
 import type { HarnessAdapter, TurnEnd } from "./harness/types"
-import { dockerEnvironment } from "./docker"
-import { checkGitHubCli, reviewGitHubEnv } from "./github"
-import { recordWorktree } from "./cleanup"
+import { checkGitHubCli } from "./github"
 import {
   makeRunTmp,
   runTmpDir,
   teardown as realTeardown,
-  teardownWords,
   type Teardown,
   type TeardownResult,
 } from "./teardown"
@@ -61,18 +37,9 @@ import { unbox, type SandboxHost, type SandboxTime } from "./sandbox/host"
 import type { Executor, Workspace } from "./endpoints/executor"
 import { localExecutor } from "./endpoints/local"
 import { sandboxExecutor } from "./endpoints/sandbox"
-import { browserEnvironment } from "./browser"
-import { excludeArtifactsFolder } from "./web/artifacts"
-import { writeWorktreeRecord } from "./web/files"
 import type { Transcripts } from "./transcripts"
-import {
-  buildRunPrompt,
-  latestSummary,
-  runBranch,
-  taskFromThread,
-  type PromptContext,
-} from "./prompt"
-import { areaSnapshot, blockerFor, blockerName, type PrOpen } from "./area"
+import { buildRunPrompt, latestSummary, runBranch } from "./prompt"
+import type { PrOpen } from "./area"
 import type { RegistryProject } from "./registry"
 import {
   planWorktree,
@@ -81,41 +48,38 @@ import {
   type PreparedWorktree,
   type WorktreePlan,
 } from "./worktree"
+import {
+  choiceRefusal,
+  errorText,
+  formatSessionWords,
+  handledRequest,
+  labelFor,
+  minutes,
+  refuseUnmatchedLabel,
+  startedWhere,
+  validateRunPreflight,
+  type RunOutcome,
+} from "./refusals"
+import {
+  buildCliEnv,
+  findInFlightBlocker,
+  MIN_RENEW_MS,
+  readTaskSettlement,
+  recordWorkspaceMetadata,
+  renewDelay,
+  signalProcessGroup,
+  WIP_MS,
+  wipDue,
+} from "./run-lifecycle"
 
-/**
- * The shortest wait between renewals (AB-91). Leases are at least 30 s, so a
- * third of one is 10 s; this only keeps a lease already past from spinning.
- */
-export const MIN_RENEW_MS = 1_000
-
-/**
- * How long to wait before the next renewal (D31, AB-91): `renewMs`, or a third
- * of what is left of the lease the board granted if that is sooner, so a board
- * that grants less than was asked (the conformance suite allows a cap as low
- * as 5 minutes) still sees two more renewals before the claim would lapse.
- * With no granted `until`, the configured `renewMs` stands.
- */
-export function renewDelay(
-  renewMs: number,
-  until: string | undefined,
-  nowMs: number,
-  minRenewMs: number = MIN_RENEW_MS
-): number {
-  const left = until === undefined ? NaN : Date.parse(until) - nowMs
-  if (Number.isNaN(left)) return renewMs
-  return Math.max(minRenewMs, Math.min(renewMs, Math.floor(left / 3)))
-}
-
-/** How far ahead `wip-until` is set (§6.3: two hours). */
-export const WIP_MS = 2 * 3600_000
-
-/**
- * Whether `wip-until` is due to move forward (AB-100): once less than half of
- * its two hours is left, so a run that outlives them still shows as held,
- * without a label write at every renewal.
- */
-export function wipDue(wipUntilMs: number, nowMs: number): boolean {
-  return wipUntilMs - nowMs <= WIP_MS / 2
+export {
+  choiceRefusal,
+  MIN_RENEW_MS,
+  refuseUnmatchedLabel,
+  renewDelay,
+  WIP_MS,
+  wipDue,
+  type RunOutcome,
 }
 
 export type RunDeps = {
@@ -196,69 +160,7 @@ export type RunInput = {
   initialThread?: ThreadRead
 }
 
-/** How a run came out: not started (and why), or the session it recorded. */
-export type RunOutcome =
-  | { started: false; reason: string }
-  | { started: true; session: SessionRecord; releasedByRunner: boolean }
-
-function handledRequest(thread: ThreadRead, run: string): boolean {
-  return thread.replies.some(
-    (r) =>
-      !r.deleted &&
-      r.labels?.run === run &&
-      (r.labels.kind === "session" ||
-        (r.labels.kind === "run-status" &&
-          (r.labels.status === "started" || r.labels.status === "refused")))
-  )
-}
-
-/** An unhandled request with a mismatched label must get a visible answer (ABR-22). */
-export async function refuseUnmatchedLabel(
-  board: RunnerBoard,
-  thread: ThreadRead,
-  request: RunRequest
-): Promise<RunOutcome> {
-  const current = thread.message.labels?.run
-  const label = parseRunLabel(current)
-  // A replay or a request which was cancelled/started already needs no new status.
-  if (
-    handledRequest(thread, request.run) ||
-    (label?.run === request.run && label.state !== "requested")
-  )
-    return { started: false, reason: "already handled" }
-
-  const problem = !label
-    ? current
-      ? `the task's run label \`${current.slice(0, 80)}\` isn't a run label`
-      : "the task has no run label"
-    : "the task's run label does not match this request (the reply may have arrived before the label was set, or the label has moved on)"
-  const reason = `Not started: ${problem}. The requested run label must be set before posting the request reply (this request expected \`${requestedLabel(request)}\`). If this label was written late, cancel it before retrying with a fresh run id.`
-  await board.reply(
-    thread.message.id,
-    reason,
-    runStatusLabels(request.run, "refused")
-  )
-  return { started: false, reason }
-}
-
-const labelFor = (request: RunRequest, machine: string, state: RunState) =>
-  formatRunLabel({ state, machine, harness: request.harness, run: request.run })
-
-const sameName = (a: string | null | undefined, b: string) =>
-  (a ?? "").toLowerCase() === b.toLowerCase()
-
-const minutes = (ms: number) => Math.round(ms / 60_000)
-
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : String(error)
-
 type Exit = { code: number | null; signal: string | null; failed?: boolean }
-
-function duration(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`
-  const m = Math.floor(seconds / 60)
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`
-}
 
 export type Control =
   { action: "reply"; text: string } | { action: "stop" | "cancel" }
@@ -416,25 +318,12 @@ export class Run {
     this.wake?.()
     const child = this.child
     if (!child || child.exitCode !== null || child.signalCode !== null) return
-    this.signal(child, "SIGTERM")
+    signalProcessGroup(child, "SIGTERM")
     this.killTimer = setTimeout(
-      () => this.signal(child, "SIGKILL"),
+      () => signalProcessGroup(child, "SIGKILL"),
       this.deps.killGraceMs
     )
     this.killTimer.unref?.()
-  }
-
-  /** Signals the CLI's whole process group, so tools and dev servers it started go too. */
-  private signal(child: ChildProcess, signal: NodeJS.Signals) {
-    try {
-      if (child.pid) process.kill(-child.pid, signal)
-    } catch {
-      try {
-        child.kill(signal)
-      } catch {
-        // already gone
-      }
-    }
   }
 
   private async status(status: RunStatus, text: string): Promise<void> {
@@ -479,78 +368,25 @@ export class Run {
       return { started: false, reason: "already handled" }
 
     const adapter = this.deps.adapter
-    const profile = this.input.profile
-    if (
-      request.profile &&
-      (!profileMatches(profile, request) ||
-        limitsProblem(adapter.name, profile.limits))
-    )
-      return this.refuse(
-        "Not started: invalid profile or unsupported tool limits."
-      )
-    const scratch = profile?.workspace === "none"
-    let instructions = profile?.instructions.text ?? ""
-    if (profile?.instructions.kind === "skill") {
-      if (!SKILLS.some((skill) => skill === profile.instructions.text))
-        return this.refuse("Not started: unknown profile skill.")
-      try {
-        instructions = readFileSync(
-          new URL(
-            `../../skills/${profile.instructions.text}/SKILL.md`,
-            import.meta.url
-          ),
-          "utf8"
-        )
-        if (profile.name === "orchestrator")
-          instructions += `\nBoard command: \`vercel --scope ${this.deps.team} board\`. App principal: \`${this.deps.appPrincipal}\`. Chat thread: ${taskId}. Run: ${this.id}. Dispatch at start: ${this.input.dispatch ?? "press"}. Machine transcript directory: ${this.deps.logDir}.`
-      } catch {
-        return this.refuse(
-          "Not started: the profile skill could not be loaded."
-        )
-      }
-    }
-    if ((!this.input.chat || profile) && (adapter.models || request.choice)) {
-      const models = await adapter.models?.().catch(() => undefined)
-      if (!supported(models, request.choice))
-        return this.refuse(
-          choiceRefusal(adapter.name, request.choice, {
-            discovered: Boolean(adapter.models),
-            models: Boolean(models),
-          })
-        )
-    }
-    // 2. The prompt, from the task as it is before the claim.
-    const task = this.input.chat ? null : taskFromThread(thread, project!)
-    if (request.mode === "review") {
-      if (!task) return this.refuse("Not started: review requires a task.")
-      const reason = reviewRefusal(
-        task,
-        request.harness,
-        this.input.reviews?.reviewers ?? []
-      )
-      if (reason) return this.refuse(`Not started: ${reason}`)
-      if (this.input.automatic && !this.input.reviews?.enabled)
-        return this.refuse("Not started: automatic review is disabled.")
-    }
-    if (task) {
-      const handoff = buildHandoffJson(task, {
-        team: this.deps.team,
-        project: {
-          name: project!.name,
-          repo: project!.repo,
-          notes: project!.notes,
-          review: project!.review,
-        },
-      })
-      if (!handoff.role)
-        return this.refuse(
-          `Not started: ${handoff.warnings[0] ?? "the task can't be claimed now."}`
-        )
-      if (handoff.role !== request.mode)
-        return this.refuse(
-          `Not started: the request asked for ${request.mode}, but the task is at the ${handoff.role} stage.`
-        )
-    }
+    const preflight = await validateRunPreflight({
+      runId: this.id,
+      taskId,
+      thread,
+      request,
+      project,
+      profile: this.input.profile,
+      dispatch: this.input.dispatch,
+      reviews: this.input.reviews,
+      automatic: this.input.automatic,
+      chat: this.input.chat,
+      adapter,
+      team: this.deps.team,
+      appPrincipal: this.deps.appPrincipal,
+      logDir: this.deps.logDir,
+    })
+    if (!preflight.ok) return this.refuse(preflight.reason)
+    const { task, instructions, scratch } = preflight
+
     const { branch, fromBranch } = task
       ? runBranch(task)
       : { branch: `chat-${this.id}`, fromBranch: false }
@@ -674,42 +510,18 @@ export class Run {
       const away = !workspace.onMachine
       // Another harness's worktree may hold the task's branch: then the run has its own (AB-85).
       this.localBranch = workspace.localBranch ?? plan.branch
-      // Where it worked, for the Files view (AB-71); losing it only loses that view.
-      // A workspace that isn't on this machine has no Files view.
-      if (!scratch && !away)
-        try {
-          writeWorktreeRecord(this.deps.logDir, {
-            run: this.id,
-            path: plan.path,
-            branch: plan.branch,
-            baseRef: "origin/main",
-          })
-        } catch (error) {
-          this.deps.log(`run ${this.id}: worktree record: ${errorText(error)}`)
-        }
-      // So it's removed once the task is done (AB-81); losing it only keeps the worktree.
-      if (task && !scratch && !away)
-        try {
-          recordWorktree(this.deps.logDir, {
-            path: plan.path,
-            clone: plan.clone,
-            branch: plan.branch,
-            ...(this.localBranch !== plan.branch
-              ? { localBranch: this.localBranch }
-              : {}),
-            harness: this.harness,
-            taskId,
-          })
-        } catch (error) {
-          this.deps.log(`run ${this.id}: worktree ledger: ${errorText(error)}`)
-        }
-      // Artifacts (AB-72) stay out of commits; losing this only risks one being committed.
-      try {
-        if (!away && existsSync(join(plan.clone, ".git")))
-          excludeArtifactsFolder(plan.clone)
-      } catch (error) {
-        this.deps.log(`run ${this.id}: artifacts exclude: ${errorText(error)}`)
-      }
+      recordWorkspaceMetadata({
+        logDir: this.deps.logDir,
+        runId: this.id,
+        plan,
+        localBranch: this.localBranch,
+        harness: this.harness,
+        taskId,
+        hasTask: Boolean(task),
+        scratch,
+        away,
+        log: this.deps.log,
+      })
 
       // 5. Start the CLI with the prompt. The board tools (ABR-09) live on this
       // machine only; a failed refresh is said in the brief, not run around.
@@ -742,7 +554,16 @@ export class Run {
               merge: this.input.reviews?.merge ?? true,
               scripts: await workspace.handoffScripts(),
               summary: latestSummary(thread),
-              inFlight: request.override ? await this.inFlight(task) : null,
+              inFlight: request.override
+                ? await findInFlightBlocker({
+                    board: this.deps.board,
+                    runId: this.id,
+                    task,
+                    prOpen: this.deps.prOpen,
+                    now: this.deps.now,
+                    log: this.deps.log,
+                  })
+                : null,
               tools,
             })
           : task
@@ -807,32 +628,6 @@ export class Run {
       exit = { code: null, signal: null, failed: true }
     }
     return this.finish(exit)
-  }
-
-  /**
-   * For a run an admin started anyway (AB-116): the task in flight in its
-   * area, and its PR, so the brief can say to keep clear of it (AB-111).
-   * Null when there is none; when the board can't say, a warning without a name.
-   */
-  private async inFlight(task: Task): Promise<PromptContext["inFlight"]> {
-    if (!task.area) return null
-    try {
-      const roots = await this.deps.board.openTasks(task.channel)
-      const snapshot = await areaSnapshot(
-        roots,
-        new Set([task.area]),
-        this.deps.prOpen,
-        this.deps.now()
-      )
-      const { blocker } = blockerFor(snapshot, task.id)
-      return blocker
-        ? { name: blockerName(blocker), area: task.area, pr: blocker.pr }
-        : null
-    } catch (error) {
-      this.deps.log(`run ${this.id}: area read: ${errorText(error)}`)
-      // Can't say which task: still warn, so the agent finds it itself.
-      return { name: null, area: task.area, pr: null }
-    }
   }
 
   /** Runs one board write on the way out; a failure is logged, and the rest still happen. */
@@ -908,30 +703,16 @@ export class Run {
       },
       resume
     )
-    const ports = portsFor(taskNumber(key))
-    const base = adapter.env({
-      ...(Object.fromEntries(
-        // Each project's tools choose their own mode (e.g. Vitest needs
-        // React's test build even when systemd runs us in production mode).
-        Object.entries(this.deps.env).filter(
-          ([k]) => !k.startsWith("RUNNER_") && k !== "NODE_ENV"
-        )
-      ) as Env),
-      // Inherited by everything the run starts, so teardown finds it (AB-86).
-      AGENT_BOARD_RUN: this.id,
-      TMPDIR: tmp,
-      ...dockerEnvironment(tmp, this.deps.env.PATH),
-      ...browserEnvironment(tmp, this.id),
-      ...(this.input.chat ? {} : { AGENT_BOARD_TASK: this.input.taskId }),
-      ...(ports
-        ? {
-            AGENT_BOARD_DEV_PORT: String(ports.dev),
-            AGENT_BOARD_BOARD_PORT: String(ports.board),
-          }
-        : {}),
+    const env = buildCliEnv({
+      baseEnv: this.deps.env,
+      adapterEnv: (e) => adapter.env(e),
+      runId: this.id,
+      taskId: this.input.taskId,
+      isChat: Boolean(this.input.chat),
+      key,
+      tmp,
+      mode: this.input.request.mode,
     })
-    const env =
-      this.input.request.mode === "review" ? reviewGitHubEnv(base) : base
 
     return new Promise((resolve, reject) => {
       if (this.stopReason) return resolve({ code: null, signal: null })
@@ -1056,32 +837,20 @@ export class Run {
     )
   }
 
-  /**
-   * Has the agent settled the task itself: completed, failed or blocked it,
-   * or handed off (a `kind=handoff` or `kind=review` reply as the harness)
-   * and let it go? A cancel isn't the agent's: only an owner or admin cancels.
-   */
   private async readSettlement(): Promise<{
     settled: boolean
     taskState: string | undefined
   }> {
     if (this.input.chat) return { settled: false, taskState: undefined }
     if (this.settledByAgent) return { settled: true, taskState: undefined }
-    const { message, replies } = await this.deps.board.thread(this.input.taskId)
-    const state = message.task?.state
-    const since = new Date(this.startedAt).toISOString()
-    const handedOff = replies.some(
-      (r: MessageView) =>
-        (r.labels?.kind === "handoff" || r.labels?.kind === "review") &&
-        sameName(authorOf(r).profile, this.harness) &&
-        r.createdAt >= since
-    )
-    this.settledByAgent =
-      state === "completed" ||
-      state === "blocked" ||
-      state === "failed" ||
-      (state !== "claimed" && state !== "canceled" && handedOff)
-    return { settled: this.settledByAgent, taskState: state }
+    const result = await readTaskSettlement({
+      board: this.deps.board,
+      taskId: this.input.taskId,
+      harness: this.harness,
+      startedAt: this.startedAt,
+    })
+    this.settledByAgent = result.settled
+    return result
   }
 
   private async agentSettled(): Promise<boolean> {
@@ -1290,33 +1059,26 @@ export class Run {
       durationSeconds: seconds,
       ...(uploaded ? { transcript: transcriptRoute(this.id, taskId) } : {}),
     }
-    const words = [
-      `Run ${this.id} on ${machine} with ${this.harness} ${status} after ${duration(seconds)}${exit.code === null ? "" : ` (exit ${exit.code})`}.`,
-      choice ? `Model ${choice.model}, effort ${choice.effort}.` : "",
-      sandboxTime
-        ? `Vercel Sandbox: ran ${duration(sandboxTime.seconds)}, ${duration(Math.round(sandboxTime.activeCpuMs / 1000))} active CPU.`
-        : "",
-      transcriptWords(
-        this.id,
-        uploaded,
-        transcripts?.configured ?? false,
-        taskId
-      ),
-      this.stopReason ? `Reason: ${this.stopReason}.` : "",
-      this.usageLimited ? "It hit the subscription's usage limit." : "",
-      cleaned ? teardownWords(cleaned) : "",
-      settled !== false
-        ? ""
-        : releasedByRunner
-          ? "It ended without a handoff, so the runner released the task."
-          : "It ended without a handoff.",
-    ]
+    const words = formatSessionWords({
+      runId: this.id,
+      machine,
+      harness: this.harness,
+      status,
+      seconds,
+      exitCode: exit.code,
+      choice,
+      sandboxTime,
+      uploaded,
+      transcriptsConfigured: transcripts?.configured ?? false,
+      taskId,
+      stopReason: this.stopReason,
+      usageLimited: this.usageLimited,
+      cleaned,
+      settled,
+      releasedByRunner,
+    })
     const session = await this.attempt("session reply", () =>
-      board.reply(
-        taskId,
-        words.filter(Boolean).join(" "),
-        sessionLabels(record)
-      )
+      board.reply(taskId, words, sessionLabels(record))
     )
     if (session && !uploaded && transcripts)
       await this.attempt("noting the session reply for the transcript", () =>
@@ -1326,34 +1088,4 @@ export class Run {
     if (session) await this.attempt("run label", () => this.setRunState(status))
     return { started: true, session: record, releasedByRunner }
   }
-}
-
-/** Where a run started, for its "Started" reply. */
-function startedWhere(workspace: Workspace | null): string {
-  switch (workspace?.type) {
-    case "sandbox":
-      return " in a Vercel Sandbox"
-    case "ssh":
-      return `${workspace.where}`
-    case "docker":
-      return `${workspace.where}`
-    default:
-      return ""
-  }
-}
-
-/** Why a requested model and effort could not be used, in words for the run's reply. */
-export function choiceRefusal(
-  harness: string,
-  choice: { model: string; effort: string } | undefined,
-  state: { discovered: boolean; models: boolean }
-): string {
-  const what = choice
-    ? `${choice.model} at ${choice.effort} effort`
-    : "the requested model"
-  if (state.models)
-    return `Not started: ${harness} does not offer ${what}. Reopen the run dialog.`
-  if (!state.discovered)
-    return `Not started: ${harness} cannot list its models, so ${what} could not be verified.`
-  return `Not started: ${harness} model discovery failed, so ${what} could not be verified. Retry once discovery recovers.`
 }
