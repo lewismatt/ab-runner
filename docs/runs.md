@@ -46,6 +46,15 @@
    thread, uploads the transcript, and cleans up (sweeping only the finished
    task's worktree ledger entry; startup and hourly sweeps check the rest).
 
+## Asking a person
+
+An agent that needs a person's decision posts a question on the task's thread,
+with two to four named options or none, sets the task's `stage` to `question`
+and releases it, which ends the run. The runner starts nothing on the task while
+the question is open. The answer puts the task back at the stage it was in, and
+the next run's brief has the question and the answer. An answer does not start a
+run by itself.
+
 ## When tool calls keep failing
 
 An agent whose tools don't work, such as a signed-out CLI, can go on trying and
@@ -57,15 +66,6 @@ stopped reply and session reply name the calls that failed and how often. Both
 limits can be changed or turned off
 ([configuration](configuration.md#runs)). Chats aren't stopped,
 because a person is there.
-
-## Asking a person
-
-An agent that needs a person's decision posts a question on the task's thread,
-with two to four named options or none, sets the task's `stage` to `question`
-and releases it, which ends the run. The runner starts nothing on the task while
-the question is open. The answer puts the task back at the stage it was in, and
-the next run's brief has the question and the answer. An answer does not start a
-run by itself.
 
 ## Cancelling a run
 
