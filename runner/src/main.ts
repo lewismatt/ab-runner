@@ -42,6 +42,7 @@ import {
   sandboxTimeWarning,
 } from "./check"
 import { ghPrOpen } from "./github"
+import { mergeIO } from "./merge"
 import { DEFAULT_PRUNE_TIMEOUT_MS, Runner, RUNNER_VERSION } from "./runner"
 import { blobSink, dirSink, Transcripts } from "./transcripts"
 import { startRunnerServer, type RunningWebServer } from "./web/server"
@@ -213,6 +214,9 @@ const discoverEndpoint = Object.fromEntries(
     return [[remote.endpoint.environment, discover]]
   })
 )
+const gitHubEnv = config.sandboxOnly
+  ? { ...process.env, GH_TOKEN: config.sandbox!.brokered.github }
+  : process.env
 const runner: Runner = new Runner({
   executors,
   remoteAdapters,
@@ -299,11 +303,9 @@ const runner: Runner = new Runner({
     }),
   transcripts,
   // AB-116: whether a review's PR is still open, for the WIP limit.
-  prOpen: ghPrOpen(
-    config.sandboxOnly
-      ? { ...process.env, GH_TOKEN: config.sandbox!.brokered.github }
-      : process.env
-  ),
+  prOpen: ghPrOpen(gitHubEnv),
+  // ABR-31: merging the PRs admins approve in the app.
+  mergeIO: mergeIO(gitHubEnv),
   log: (line) => console.log(line),
 })
 

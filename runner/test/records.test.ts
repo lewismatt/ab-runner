@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
+import {
+  cancelRequestReply,
+  mergeRequestReply,
+} from "@ab-runner/protocol/runs/request"
 import {
   formatRunLabel,
   parseCancelRequest,
+  parseMergeRequest,
   parseRunLabel,
   parseRunRequest,
   runStatusLabels,
@@ -182,5 +186,32 @@ describe("session events", () => {
         JSON.stringify({ v: 1, at: "x", run: "r", type: "other" })
       )
     ).toBeNull()
+  })
+})
+
+describe("a merge request (ABR-31)", () => {
+  const request = {
+    machine: "linux1",
+    pr: "https://github.com/your-team/demo/pull/7",
+    head: "a".repeat(40),
+  }
+
+  it("round-trips through the reply's labels", () => {
+    expect(parseMergeRequest(mergeRequestReply(request).labels)).toEqual({
+      ok: true,
+      request,
+    })
+  })
+
+  it.each<Record<string, string>>([
+    { kind: "run" },
+    { machine: "linux 1" },
+    { pr: "https://github.com/your-team/demo/pull/7/files" },
+    { pr: "https://example.com/your-team/demo/pull/7" },
+    { head: "abc1234" },
+    { head: "main" },
+  ])("rejects %j", (change) => {
+    const labels = { ...mergeRequestReply(request).labels, ...change }
+    expect(parseMergeRequest(labels).ok).toBe(false)
   })
 })
