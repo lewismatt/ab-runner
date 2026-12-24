@@ -46,6 +46,18 @@
    thread, uploads the transcript, and cleans up (sweeping only the finished
    task's worktree ledger entry; startup and hourly sweeps check the rest).
 
+## When tool calls keep failing
+
+An agent whose tools don't work, such as a signed-out CLI, can go on trying and
+spend tokens with no way forward. The runner counts failed tool calls and stops
+a task's run after 20 in a row, or after the same call fails 6 times, and frees
+the task. Any call that succeeds starts the count over, and a command that fails
+without printing anything, like a search with no match, isn't counted. The run's
+stopped reply and session reply name the calls that failed and how often. Both
+limits can be changed or turned off
+([configuration](configuration.md#runs)). Chats aren't stopped,
+because a person is there.
+
 ## Asking a person
 
 An agent that needs a person's decision posts a question on the task's thread,

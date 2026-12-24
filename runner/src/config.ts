@@ -4,6 +4,7 @@
  * once, harnesses) come from the machine's thread instead (§14.9); these are
  * the machine's fixed facts. Blob and paid credentials are service environment secrets (AB-151).
  */
+import { FAILED_CALL_LIMITS, type FailedCallLimits } from "./failed-calls"
 import {
   declaration,
   HOME,
@@ -74,6 +75,8 @@ export type RunnerConfig = {
   toolsRepo?: string
   logDir: string
   idleMinutes: number
+  /** When a task's run stops because its tool calls keep failing (ABR-36). */
+  failedCallLimits: FailedCallLimits
   /** The board CLI the runner claims through, as the agent's CLI does. */
   boardCli: string[]
   claudeCommand: string
@@ -228,6 +231,19 @@ export function loadConfig(
   const idleMinutes = Number(env.RUNNER_IDLE_MINUTES ?? 45)
   if (!Number.isFinite(idleMinutes) || idleMinutes < 1)
     problems.push("RUNNER_IDLE_MINUTES must be a number of minutes, at least 1")
+
+  const failedCalls = (name: string, fallback: number): number => {
+    const value = Number(env[name]?.trim() || fallback)
+    if (!Number.isInteger(value) || value < 0)
+      problems.push(
+        `${name} must be a whole number of calls, or 0 for no limit`
+      )
+    return value
+  }
+  const failedCallLimits: FailedCallLimits = {
+    inARow: failedCalls("RUNNER_MAX_FAILED_CALLS", FAILED_CALL_LIMITS.inARow),
+    same: failedCalls("RUNNER_MAX_SAME_FAILED_CALLS", FAILED_CALL_LIMITS.same),
+  }
 
   const listen = parseListenTarget(env, pid, problems)
   const rawOrigin = env.RUNNER_BOARD_ORIGIN?.trim() ?? ""
@@ -393,6 +409,7 @@ export function loadConfig(
     ...(toolsRepo ? { toolsRepo } : {}),
     logDir: env.RUNNER_LOG_DIR?.trim() || join(state, "ab-runner", "runs"),
     idleMinutes,
+    failedCallLimits,
     boardCli: boardUrl
       ? localCli(boardUrl)
       : boardCommand(

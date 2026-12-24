@@ -286,6 +286,7 @@ const runner: Runner = new Runner({
   leaseSeconds: 3600,
   renewMs: 15 * 60_000,
   idleMs: config.idleMinutes * 60_000,
+  failedCallLimits: config.failedCallLimits,
   killGraceMs: 10_000,
   prepareWorktree: (plan) => prepareWorktree(plan),
   ...(config.toolsRepo
