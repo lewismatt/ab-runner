@@ -5,7 +5,8 @@
  * gets 43%, for the thread command and the check's team (ABR-29) and the
  * question's format (ABR-32).
  */
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, test } from "vitest"
@@ -329,6 +330,49 @@ describe("the run brief", () => {
       expect(review).not.toContain("### Claim and inspect the PR")
     }
   )
+
+  describe("the manual handoff names the PR's head commit (ABR-33)", () => {
+    const SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    /** Runs the brief's hand-off block with fake `gh` and board commands. */
+    async function handOff(team: Board, gh: string) {
+      const id = await minimal(team, { pr: PR })
+      const brief = buildRunPrompt((await load(team, id)).task, project, {
+        ...context,
+        scripts: false,
+      })
+      const script = /### Hand off\n\n```bash\n([\s\S]*?)\n```/.exec(brief)![1]
+      const dir = mkdtempSync(join(tmpdir(), "handoff-"))
+      const log = join(dir, "board.log")
+      writeFileSync(log, "")
+      const { status } = spawnSync(
+        "bash",
+        ["-c", `gh() { ${gh}; }\nboard() { echo "$*" >> "$LOG"; }\n${script}`],
+        {
+          cwd: dir,
+          env: { PATH: process.env.PATH, ME: "claude", B: "board", LOG: log },
+        }
+      )
+      return { id, status, writes: readFileSync(log, "utf8") }
+    }
+
+    boardTest("labels the reply with the full SHA", async ({ team }) => {
+      const { id, status, writes } = await handOff(
+        team,
+        `[ "$*" = "api repos/example-org/app/pulls/1 --jq .head.sha" ] && echo ${SHA}`
+      )
+      expect(status).toBe(0)
+      expect(writes).toContain(
+        `reply ${id} --file handoff.md --label kind=handoff --as claude --label head=${SHA}\n`
+      )
+      expect(writes).toContain(`tasks release ${id} --as claude`)
+    })
+
+    boardTest("writes nothing when GitHub fails", async ({ team }) => {
+      const { writes } = await handOff(team, `echo '{"message":"x"}'; return 1`)
+      expect(writes).toBe("")
+    })
+  })
 
   boardTest(
     "board rules: file with the runner's tools, never pick a key (ABR-09)",

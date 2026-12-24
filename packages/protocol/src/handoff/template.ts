@@ -53,6 +53,8 @@ export const HANDOFF_LABELS = {
   kind: "kind",
   checks: "checks",
   cli: "cli",
+  /** The full SHA of the PR's head: what an approval in the app merges (AB-199). */
+  head: "head",
 } as const
 
 export type HandoffChecks = "pass" | "fail" | "skipped"
