@@ -65,9 +65,7 @@ describe("a run going on this machine", () => {
     await started(w)
     expect((await thread(w)).message.task?.state).toBe("claimed")
     await requestCancel(w)
-    await until(
-      async () => replies(await thread(w), "session").length > 0
-    )
+    await until(async () => replies(await thread(w), "session").length > 0)
     await w.runner.idle()
     await expectReady(w)
     const t = await thread(w)
