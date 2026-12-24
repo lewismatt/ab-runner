@@ -887,10 +887,12 @@ describe("a run on another endpoint through its executor (AB-158)", () => {
     const opened: unknown[] = []
     let closed = 0
     const prepare = vi.fn()
+    const checkSignIns = vi.fn()
     const w = await setup({
       mode: "exit",
       runner: {
         prepareWorktree: prepare,
+        checkSignIns,
         endpoints: declarations("home:tailnet:0,gpu-box@ssh*1:tailnet:0"),
         executors: {
           "gpu-box": {
@@ -938,6 +940,9 @@ describe("a run on another endpoint through its executor (AB-158)", () => {
     const t = await thread(w)
     const [started] = replies(t, "run-status")
     expect(started.text).toContain("on gpu-box (agent@gpu-box) over SSH")
+    // This machine's sign-ins say nothing about that one's (ABR-35).
+    expect(checkSignIns).not.toHaveBeenCalled()
+    expect(started.text).toContain("Sign-ins on gpu-box weren't checked first.")
     const [session] = replies(t, "session")
     expect(session.labels.status).toBe("finished")
   })

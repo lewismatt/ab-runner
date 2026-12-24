@@ -29,6 +29,12 @@
    feed reconnects, and periodic 15-minute reconciliation clear the skip cache
    so missed activity recovers; in-flight scans never re-cache invalidated
    tasks.
+   For a run on this machine it then checks that the board CLI, GitHub's and
+   the harness's own are signed in, with the environment and in the box the run
+   gets. If one isn't, it refuses the run without claiming the task, and the
+   reply names what failed and the fix. A failed probe is tried once more, and a
+   passing check is reused for five minutes. Sign-ins on another endpoint aren't
+   checked, and the run's started status says so. Chats aren't checked.
 5. It claims the task for the harness, makes a worktree on the task's branch
    and writes a brief: the task and the command that reads its thread, the
    latest review, the questions a person has answered, how to hand off or ask a
