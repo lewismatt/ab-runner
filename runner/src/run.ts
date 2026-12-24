@@ -201,6 +201,19 @@ export class Run {
     return true
   }
 
+  /**
+   * An admin's cancel from the board (ABR-30), at any point of the run: also
+   * while it is being set up, or after the agent settled the task and the CLI
+   * is still up. False when the run is already ending some other way.
+   */
+  cancel(): boolean {
+    if (this.manual === "cancel") return true
+    if (this.finishing || this.stopReason) return false
+    this.manual = "cancel"
+    this.stop("An admin cancelled the run")
+    return true
+  }
+
   private async resume() {
     this.waiting = false
     if ((await this.agentSettled()) || this.stopReason) return

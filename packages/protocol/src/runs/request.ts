@@ -6,6 +6,7 @@
  */
 import {
   AREA_OVERRIDE,
+  type CancelRequest,
   formatRunLabel,
   parseRunLabel,
   type RunLabel,
@@ -150,6 +151,25 @@ export function runRequestReply(request: RunRequestWrite): {
       mode: request.mode,
       ...(request.override ? { override: AREA_OVERRIDE } : {}),
       ...(request.environment ? { environment: request.environment } : {}),
+    },
+  }
+}
+
+/**
+ * The reply that asks the runner to cancel a run (ABR-30). The task's `run`
+ * label stays as it is: the runner moves it to `cancelled` once the run is
+ * over. A runner from before this ignores the reply.
+ */
+export function cancelRequestReply(request: CancelRequest): {
+  text: string
+  labels: Record<string, string>
+} {
+  return {
+    text: `Cancel requested for run ${request.run} on ${request.machine}`,
+    labels: {
+      kind: "run-cancel",
+      run: request.run,
+      machine: request.machine,
     },
   }
 }

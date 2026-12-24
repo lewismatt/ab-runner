@@ -73,14 +73,13 @@ export async function settleStaleRun(
   options: {
     now?: () => Date
     reason?: string
+    /** Whether a reply is an admin's cancel of this run (ABR-30): it then ends as `cancelled`. */
+    cancels?: (reply: MessageView) => boolean
     /** Uploads what the run logged before it stopped (AB-69). */
     transcripts?: Transcripts | null
   } = {}
 ): Promise<StaleOutcome> {
   const now = options.now ?? (() => new Date())
-  const reason =
-    options.reason ??
-    `the runner on ${label.machine} restarted while this run was going`
   const { message, replies } = await board.thread(taskId)
   const current = formatRunLabel(label)
   if (message.labels?.run !== current) return "skipped" // moved on since the scan
@@ -88,6 +87,15 @@ export async function settleStaleRun(
   const runReplies = replies.filter(
     (r) => r.labels?.run === label.run && !r.deleted
   )
+  const cancelled = replies.some(
+    (r) => !r.deleted && options.cancels?.(r) === true
+  )
+  const ended = cancelled ? "cancelled" : "stopped"
+  const reason =
+    options.reason ??
+    (cancelled
+      ? `an admin cancelled the run while the runner on ${label.machine} was off`
+      : `the runner on ${label.machine} restarted while this run was going`)
   // Closed already, with only the label left behind.
   if (await relabelFromSession(board, taskId, label, runReplies))
     return "relabelled"
@@ -117,11 +125,11 @@ export async function settleStaleRun(
     : false
 
   const statuses = runReplies.filter((r) => r.labels.kind === "run-status")
-  if (!statuses.some((r) => r.labels.status === "stopped"))
+  if (!statuses.some((r) => r.labels.status === ended))
     await board.reply(
       taskId,
-      `Stopped: ${reason}.`,
-      runStatusLabels(label.run, "stopped")
+      `${cancelled ? "Cancelled" : "Stopped"}: ${reason}.`,
+      runStatusLabels(label.run, ended)
     )
 
   const started = statuses.find((r) => r.labels.status === "started")
@@ -135,7 +143,7 @@ export async function settleStaleRun(
     ? await transcripts.upload(label.run, taskId).catch(() => false)
     : false
   const words = [
-    `Run ${label.run} on ${label.machine} with ${label.harness} stopped.`,
+    `Run ${label.run} on ${label.machine} with ${label.harness} ${ended}.`,
     `Reason: ${reason}.`,
     released
       ? "The runner released the task when it started again."
@@ -153,7 +161,7 @@ export async function settleStaleRun(
       run: label.run,
       machine: label.machine,
       harness: label.harness,
-      status: "stopped",
+      status: ended,
       exit: null,
       durationSeconds: seconds,
       ...(uploaded ? { transcript: transcriptRoute(label.run, taskId) } : {}),
@@ -164,7 +172,7 @@ export async function settleStaleRun(
   await board.labelIf(
     taskId,
     "run",
-    formatRunLabel({ ...label, state: "stopped" }),
+    formatRunLabel({ ...label, state: ended }),
     current
   )
   return "settled"
