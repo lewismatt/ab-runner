@@ -7,8 +7,10 @@ import { profileMatches } from "@ab-runner/protocol/runs/profiles"
  */
 import {
   CHAT_CHANNEL,
+  formatRunLabel,
   parseRunLabel,
   runStatusLabels,
+  type RunLabel,
   type RunRequest,
 } from "@ab-runner/protocol/runs/records"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -28,7 +30,12 @@ import {
 } from "@ab-runner/protocol/runs/endpoints"
 import type { SessionLog } from "./log"
 import { projectFor, type RunnerRegistry } from "./registry"
-import { evaluateRequest, VERCEL_PERSON, type Trust } from "./requests"
+import {
+  cancelRequested,
+  evaluateRequest,
+  VERCEL_PERSON,
+  type Trust,
+} from "./requests"
 import { type Control, Run, type RunDeps, type RunOutcome } from "./run"
 import { Slots } from "./slots"
 import type { UsageStore } from "./usage"
@@ -147,6 +154,8 @@ export class Runner {
   private readonly runs = new Map<string, RunEntry>()
   /** Run ids this process has handled (refused, queued, started), so a request is acted on once. */
   private readonly handled = new Set<string>()
+  /** Run ids an admin cancelled (ABR-30), so one still on its way to starting doesn't. */
+  private readonly cancelled = new Set<string>()
   /** Requests whose launch failed before the run started, and how often (AB-140). */
   private readonly launchFailures = new Map<string, number>()
   private readonly launchRetries = new Set<ReturnType<typeof setTimeout>>()
@@ -397,6 +406,116 @@ export class Runner {
   }
 
   /**
+   * Acts on one cancel reply (ABR-30). Only an admin's counts, and only for
+   * the run the task's `run` label names on this machine; anything else is
+   * ignored. A run going here is stopped and settles itself: the claim goes
+   * back and the task is Ready again at its stage. One that hasn't started
+   * is dropped. A run that already ended gets one reply saying so. Also works
+   * while draining. A failed board call throws, and asking again tries again.
+   */
+  async cancel(
+    message: MessageView
+  ): Promise<"ignored" | "ended" | "cancelled"> {
+    const registry = await this.cache.ensure().catch((error) => {
+      this.log(`registry read failed: ${String(error)}`)
+      return this.cache.current
+    })
+    const request =
+      registry &&
+      cancelRequested(message, {
+        machine: this.options.machine,
+        trust: this.trust(registry),
+      })
+    if (!request) {
+      this.log(`ignored cancel request ${message.id}: not an admin's for here`)
+      return "ignored"
+    }
+    const { board, machine } = this.options
+    const { run } = request
+    const taskId = message.re!
+    const { message: root, replies } = await board.thread(taskId)
+    const label = parseRunLabel(root.labels?.run)
+    if (!label || label.run !== run || label.machine !== machine) {
+      this.log(`ignored cancel of ${run}: not the current run on ${taskId}`)
+      return "ignored"
+    }
+    const entry = this.runs.get(run)
+    if (entry && entry.taskId !== taskId) {
+      this.log(`ignored cancel of ${run}: it runs on another task`)
+      return "ignored"
+    }
+    if (entry) {
+      this.log(`cancelling ${run} on ${taskId}`)
+      this.cancelled.add(run)
+      // Not launched yet: `launch` and the slot's own cleanup see it cancelled.
+      return !entry.run || entry.run.cancel() ? "cancelled" : "ignored"
+    }
+    if (label.state === "requested" || label.state === "queued") {
+      this.log(`cancelling ${run} on ${taskId} before it started`)
+      this.cancelled.add(run)
+      this.handled.add(run)
+      this.slots.drop(run)
+      this.heldQueue.drop(run)
+      await this.cancelPending(taskId, label)
+      this.beat(false, false)
+      return "cancelled"
+    }
+    if (LIVE_RUN_STATES.includes(label.state)) {
+      // Nothing here runs it: an earlier runner left it, and startup couldn't settle it.
+      await settleStaleRun(board, taskId, label, {
+        now: this.options.now,
+        reason: `an admin cancelled the run, which ${machine} was no longer running`,
+        cancels: (reply) => reply.id === message.id,
+        transcripts: this.options.transcripts,
+      })
+      return "cancelled"
+    }
+    // The answer names the run once, and never after a cancel that worked.
+    const answered = replies.some(
+      (r) =>
+        !r.deleted &&
+        r.labels?.kind === "run-status" &&
+        r.labels.run === run &&
+        (r.labels.status === "cancelled" || r.labels.status === "refused")
+    )
+    if (answered) return "ignored"
+    await board.reply(
+      taskId,
+      `Not cancelled: run ${run} had already ended (${label.state}).`,
+      runStatusLabels(run, "refused")
+    )
+    return "ended"
+  }
+
+  /**
+   * Moves a cancelled request that never started (ABR-30) from `requested` or
+   * `queued` to `cancelled`, and says so if that was still to do. The area
+   * check can swap the two meanwhile, so the first is tried twice.
+   */
+  private async cancelPending(
+    taskId: string,
+    label: Omit<RunLabel, "state">
+  ): Promise<void> {
+    const { board } = this.options
+    for (const state of ["requested", "queued", "requested"] as const)
+      if (
+        await board.labelIf(
+          taskId,
+          "run",
+          formatRunLabel({ ...label, state: "cancelled" }),
+          formatRunLabel({ ...label, state })
+        )
+      ) {
+        await board.reply(
+          taskId,
+          "An admin cancelled the run before it started.",
+          runStatusLabels(label.run, "cancelled")
+        )
+        return
+      }
+  }
+
+  /**
    * Starts the held requests whose area has freed up (AB-116), in the order
    * they came, from one look at each project's open tasks. Never throws.
    */
@@ -437,18 +556,33 @@ export class Runner {
           if (area !== "start") return null
         }
         return this.launch(item, entry)
-      })().finally(() => {
-        this.slots.finish(id)
-        this.runs.delete(id)
-        if (!this.abort.signal.aborted) {
-          this.autoReview.markDirty()
-          this.pump()
-          this.beat(false, true)
-          void this.recheckHeld()
-          void this.tidyWorktrees(item.taskId)
-          this.heartbeat.updateUsage()
-        }
-      })
+      })()
+        .then(async (outcome) => {
+          // Cancelled on its way to starting (ABR-30): the label still says it's coming.
+          if (this.cancelled.has(id) && !outcome?.started) {
+            this.heldQueue.drop(id)
+            await this.cancelPending(item.taskId, {
+              machine: this.options.machine,
+              harness: item.request.harness,
+              run: id,
+            }).catch((error) =>
+              this.log(`cancelling ${id} failed: ${String(error)}`)
+            )
+          }
+          return outcome
+        })
+        .finally(() => {
+          this.slots.finish(id)
+          this.runs.delete(id)
+          if (!this.abort.signal.aborted) {
+            this.autoReview.markDirty()
+            this.pump()
+            this.beat(false, true)
+            void this.recheckHeld()
+            void this.tidyWorktrees(item.taskId)
+            this.heartbeat.updateUsage()
+          }
+        })
     }
     // A request that didn't start in this pass waits, so it gets a fresh look.
     this.heldQueue.clearChecked()
@@ -489,6 +623,7 @@ export class Runner {
     entry: RunEntry
   ): Promise<RunOutcome | null> {
     const { board, adapters } = this.options
+    if (this.cancelled.has(item.request.run)) return null
     try {
       let registry = this.cache.current
       if (
@@ -581,7 +716,8 @@ export class Runner {
             (a) => a.name === item.request.harness
           )) ||
         adapters.find((a) => a.name === item.request.harness)!
-      if (this.abort.signal.aborted) return null
+      if (this.abort.signal.aborted || this.cancelled.has(item.request.run))
+        return null
       const run = (entry.run = new Run(
         {
           ...this.options,
@@ -623,7 +759,7 @@ export class Runner {
   private async launchFailed(item: PendingRun, error: unknown): Promise<void> {
     const { run } = item.request
     const tries = (this.launchFailures.get(run) ?? 0) + 1
-    if (this.draining || this.abort.signal.aborted) {
+    if (this.draining || this.abort.signal.aborted || this.cancelled.has(run)) {
       this.launchFailures.delete(run)
       return
     }
@@ -634,7 +770,12 @@ export class Runner {
       )
       const timer = setTimeout(() => {
         this.launchRetries.delete(timer)
-        if (this.draining || this.abort.signal.aborted) return
+        if (
+          this.draining ||
+          this.abort.signal.aborted ||
+          this.cancelled.has(run)
+        )
+          return
         this.slots.enqueue(run, item)
         this.pump()
       }, this.options.launchRetryMs ?? 30_000)
@@ -663,7 +804,8 @@ export class Runner {
    * checked and queued like any other (the label only points at the request;
    * the request reply is what's checked), and runs it left `running` or
    * `waiting` when it stopped without settling them, which are settled now
-   * (AB-77).
+   * (AB-77). A run or request an admin cancelled meanwhile ends as
+   * `cancelled` instead (ABR-30).
    */
   async recover(): Promise<void> {
     const registry = this.cache.current ?? (await this.refresh())
@@ -679,10 +821,16 @@ export class Runner {
       for (const task of tasks) {
         const label = parseRunLabel(task.labels?.run)
         if (!label || label.machine !== this.options.machine) continue
+        const cancels = (reply: MessageView) =>
+          cancelRequested(reply, {
+            machine: this.options.machine,
+            trust: this.trust(registry),
+          })?.run === label.run
         if (LIVE_RUN_STATES.includes(label.state)) {
           if (this.runs.has(label.run)) continue // this process's own run
           await settleStaleRun(this.options.board, task.id, label, {
             now: this.options.now,
+            cancels,
             transcripts: this.options.transcripts,
           }).then(
             (outcome) =>
@@ -735,6 +883,15 @@ export class Runner {
                 `cancelling refused run ${label.run} failed: ${String(error)}`
               )
             )
+          continue
+        }
+        if (replies.some(cancels)) {
+          this.handled.add(label.run)
+          await this.cancelPending(task.id, label).then(
+            () => this.log(`run ${label.run} left ${label.state}: cancelled`),
+            (error) =>
+              this.log(`cancelling ${label.run} failed: ${String(error)}`)
+          )
           continue
         }
         const request = replies.findLast(
@@ -991,6 +1148,11 @@ export class Runner {
             this.autoReview.invalidateTask(event.message.re!)
             await this.handle(event.message).catch((error) =>
               this.log(`request ${event.message.id} failed: ${String(error)}`)
+            )
+          } else if (event.kind === "cancel") {
+            this.autoReview.invalidateTask(event.message.re!)
+            await this.cancel(event.message).catch((error) =>
+              this.log(`cancel ${event.message.id} failed: ${String(error)}`)
             )
           }
         },

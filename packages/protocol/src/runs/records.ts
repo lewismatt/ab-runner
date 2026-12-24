@@ -110,6 +110,26 @@ export function parseRunRequest(
   }
 }
 
+/**
+ * An admin's request to cancel a run (ABR-30): a `kind=run-cancel` reply on the
+ * task (or chat) whose `run` label names the run. Who wrote it is checked apart.
+ */
+export type CancelRequest = { run: string; machine: string }
+
+/** The cancel request a reply's labels make, or why they make none. */
+export function parseCancelRequest(
+  labels: Record<string, string> | undefined
+): { ok: true; request: CancelRequest } | { ok: false; problem: string } {
+  const l = labels ?? {}
+  if (l.kind !== "run-cancel")
+    return { ok: false, problem: "not a cancel request" }
+  if (!RUN_ID.test(l.run ?? ""))
+    return { ok: false, problem: `run="${l.run ?? ""}" isn't a run id` }
+  if (!MACHINE_NAME.test(l.machine ?? ""))
+    return { ok: false, problem: `machine="${l.machine ?? ""}" is malformed` }
+  return { ok: true, request: { run: l.run, machine: l.machine } }
+}
+
 export const RUN_STATUSES = [
   "queued",
   "started",

@@ -45,6 +45,21 @@
    thread, uploads the transcript, and cleans up (sweeping only the finished
    task's worktree ledger entry; startup and hourly sweeps check the rest).
 
+## Cancelling a run
+
+An admin can cancel a run in two ways: from the live view, which needs a direct
+connection to the machine and `RUNNER_CONTROL_LOGIN`, or through the board, which
+needs neither. For the board, the app writes a cancel request on the task's
+thread as its production deployment, for an admin. The runner checks who wrote
+it, stops the run, gives the claim back and moves the `run` label to
+`cancelled`, so the task is ready again at the stage it was in. A run that is
+still waiting to start is dropped the same way, and a request made while the
+runner was off is handled when it starts. On the runner's own machine,
+uncommitted work stays in the task's worktree. Stop and replies to a run still
+go only through the live view.
+
+## Network
+
 The runner only calls out: to the board, to GitHub and to the endpoints. It
 opens nothing to the internet. The live view is served over Tailscale only.
 

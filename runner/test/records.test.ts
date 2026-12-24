@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
+import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
 import {
   formatRunLabel,
+  parseCancelRequest,
   parseRunLabel,
   parseRunRequest,
   runStatusLabels,
@@ -34,6 +36,26 @@ describe("the run label (§14.4)", () => {
     "running:linux1/Claude:r_3fa9c1d2e4",
   ])("rejects %j", (value) => {
     expect(parseRunLabel(value)).toBeNull()
+  })
+})
+
+describe("cancel request labels (ABR-30)", () => {
+  const request = { run: "r_0123456789", machine: "linux1" }
+
+  it("round-trips, and isn't a run request to an older runner", () => {
+    const { labels } = cancelRequestReply(request)
+    expect(parseCancelRequest(labels)).toEqual({ ok: true, request })
+    expect(parseRunRequest(labels).ok).toBe(false)
+  })
+
+  it.each([
+    undefined,
+    { kind: "run", ...request },
+    { kind: "run-cancel", machine: "linux1" },
+    { kind: "run-cancel", run: "r_nope", machine: "linux1" },
+    { kind: "run-cancel", run: request.run, machine: "small pc" },
+  ])("rejects %j", (labels) => {
+    expect(parseCancelRequest(labels).ok).toBe(false)
   })
 })
 

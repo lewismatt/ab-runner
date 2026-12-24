@@ -185,6 +185,8 @@ function isHeartbeatChange(event: BoardEventView, ownProfile: string): boolean {
 
 export type BoardFeedEvent =
   | { kind: "request"; cursor: string; message: MessageView }
+  /** An admin's `kind=run-cancel` reply for this machine (ABR-30), still to be checked. */
+  | { kind: "cancel"; cursor: string; message: MessageView }
   | { kind: "registry"; cursor: string }
   | { kind: "activity"; cursor: string; channel: string; threadId: string }
   | { kind: "cursor"; cursor: string }
@@ -307,11 +309,15 @@ export class RunnerBoard {
           event.type === "message.posted" &&
           msg &&
           msg.re !== null &&
-          msg.labels?.kind === "run" &&
+          (msg.labels?.kind === "run" || msg.labels?.kind === "run-cancel") &&
           msg.labels.machine === machine
         ) {
           emitted = true
-          yield { kind: "request", cursor: event.cursor, message: msg }
+          yield {
+            kind: msg.labels.kind === "run" ? "request" : "cancel",
+            cursor: event.cursor,
+            message: msg,
+          }
           continue
         }
         if (msg?.channel === REGISTRY_CHANNEL) {

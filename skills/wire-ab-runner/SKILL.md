@@ -136,7 +136,8 @@ Edit `~/.config/ab-runner/env` with the same `RUNNER_*` variables plus:
 - `RUNNER_BOARD_ORIGIN` — exact HTTPS origin of the control plane (required when
   serving the live view).
 - `RUNNER_CONTROL_LOGIN` — optional Tailscale login allowed to send replies,
-  Stop, and Cancel via the live view.
+  Stop, and Cancel via the live view. An admin can also cancel through the board,
+  which needs no setting here.
 - `RUNNER_BLOB_TOKEN` — optional under the host default (`RUNNER_OUTPUT=tailnet`),
   where finished logs stay local; required if you set `RUNNER_OUTPUT=push`, use
   paid Claude/Codex, or want Sandbox compute time and usage readings stored in

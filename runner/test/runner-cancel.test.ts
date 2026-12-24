@@ -1,0 +1,295 @@
+/** Cancelling a run from the board (ABR-30): an admin's `kind=run-cancel` reply. */
+import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import type { MessageView } from "../src/board"
+import {
+  ADMIN,
+  MACHINE,
+  RUN,
+  registerRunnerCleanup,
+  replies,
+  requestRun,
+  setup,
+  thread,
+  until,
+  type World,
+} from "./helpers/runner-world"
+
+registerRunnerCleanup()
+
+const OTHER = "r_aaaaaaaaaa"
+
+/** Asks to cancel as the app does: a reply under an admin's profile. */
+const requestCancel = (
+  w: World,
+  {
+    run = RUN,
+    machine = MACHINE,
+    as = ADMIN,
+    taskId = w.taskId,
+  }: { run?: string; machine?: string; as?: string; taskId?: string } = {}
+): Promise<MessageView> =>
+  w.memory.team.as(as).reply(taskId, cancelRequestReply({ run, machine }))
+
+const label = (w: World, state: string, run = RUN) =>
+  `${state}:${MACHINE}/${w.harness}:${run}`
+
+const statuses = async (w: World, id = w.taskId) =>
+  replies(await thread(w, id), "run-status").map((r) => r.labels.status)
+
+const started = (w: World) =>
+  until(async () => (await statuses(w)).includes("started"))
+
+/** The task is free again, at the stage it was in, and says the run was cancelled. */
+async function expectReady(w: World, id = w.taskId, run = RUN) {
+  const { message } = await thread(w, id)
+  expect(message.task?.state).toBe("ready")
+  expect(message.labels.run).toBe(label(w, "cancelled", run))
+  expect(message.labels.wip).toBeUndefined()
+  expect(message.labels["wip-until"]).toBeUndefined()
+}
+
+function gate() {
+  let open!: () => void
+  const opened = new Promise<void>((resolve) => (open = resolve))
+  return { open, opened }
+}
+
+describe("a run going on this machine", () => {
+  it("stops, gives the claim back and leaves the task Ready at its stage", async () => {
+    const w = await setup({ mode: "gate", taskLabels: { stage: "implement" } })
+    const following = w.runner.start()
+    await requestRun(w)
+    await started(w)
+    expect((await thread(w)).message.task?.state).toBe("claimed")
+    await requestCancel(w)
+    await until(async () => replies(await thread(w), "session").length > 0)
+    await w.runner.idle()
+    await expectReady(w)
+    const t = await thread(w)
+    expect(t.message.labels.stage).toBe("implement")
+    expect(await statuses(w)).toEqual(["started", "cancelled"])
+    expect(replies(t, "session").map((r) => r.labels.status)).toEqual([
+      "cancelled",
+    ])
+    await w.runner.stop()
+    await following
+  })
+
+  it("stops while it waits for input", async () => {
+    const w = await setup({ mode: "replay" })
+    await w.runner.handle(await requestRun(w))
+    await until(async () => (await statuses(w)).includes("waiting"))
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+    await w.runner.idle()
+    await expectReady(w)
+  })
+
+  it("acts once on a repeated request", async () => {
+    const w = await setup({ mode: "gate" })
+    await w.runner.handle(await requestRun(w))
+    await started(w)
+    await w.runner.cancel(await requestCancel(w))
+    await w.runner.cancel(await requestCancel(w))
+    await w.runner.idle()
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ignored")
+    await expectReady(w)
+    expect(await statuses(w)).toEqual(["started", "cancelled"])
+    expect(replies(await thread(w), "session")).toHaveLength(1)
+  })
+
+  it("stops while the runner drains", async () => {
+    const w = await setup({ mode: "gate" })
+    await w.runner.handle(await requestRun(w))
+    await started(w)
+    const drained = w.runner.drain()
+    await w.runner.cancel(await requestCancel(w))
+    await drained
+    await expectReady(w)
+  })
+
+  it("never starts the harness when cancelled during setup, before or after the claim", async () => {
+    for (const step of ["claim", "worktree"] as const) {
+      const { open, opened } = gate()
+      const reached = gate()
+      const wait = async () => {
+        reached.open()
+        await opened
+      }
+      const w = await setup({
+        mode: "exit",
+        runner:
+          step === "claim"
+            ? { reservePaid: async () => (await wait(), true) }
+            : { prepareWorktree: wait },
+      })
+      await w.runner.handle(await requestRun(w))
+      await reached.opened
+      expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+      open()
+      await w.runner.idle()
+      await expectReady(w)
+      expect(await statuses(w)).toEqual(["cancelled"])
+      expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+      await w.runner.stop()
+    }
+  })
+})
+
+describe("a request that hasn't started", () => {
+  it("is dropped while it waits for a slot", async () => {
+    const w = await setup({ mode: "gate", slots: 1 })
+    const { task } = await w.memory.team.tasks.create("demo/work", {
+      text: "Another task",
+      labels: { key: "DM-8", stage: "implement" },
+    })
+    await w.runner.handle(await requestRun(w))
+    await w.runner.handle(await requestRun(w, OTHER, task.id))
+    await started(w)
+    expect(
+      await w.runner.cancel(
+        await requestCancel(w, { run: OTHER, taskId: task.id })
+      )
+    ).toBe("cancelled")
+    expect(w.runner.state()).toMatchObject({ running: [RUN], waiting: [] })
+    await expectReady(w, task.id, OTHER)
+    expect(await statuses(w, task.id)).toEqual(["cancelled"])
+    await w.runner.cancel(await requestCancel(w))
+    await w.runner.idle()
+    expect(await statuses(w, task.id)).toEqual(["cancelled"])
+  })
+
+  it("is dropped while it's queued behind a busy area", async () => {
+    const w = await setup({ mode: "exit", taskLabels: { area: "ui" } })
+    const { task } = await w.memory.team.tasks.create("demo/work", {
+      text: "In flight",
+      labels: { key: "DM-8", area: "ui" },
+    })
+    await w.memory.team.as("codex").tasks.claim(task.id)
+    expect(await w.runner.handle(await requestRun(w))).toBe("held")
+    expect((await thread(w)).message.labels.run).toBe(label(w, "queued"))
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+    expect(w.runner.state().held).toEqual([])
+    await expectReady(w)
+    expect(await statuses(w)).toEqual(["queued", "cancelled"])
+  })
+
+  it("isn't tried again after a failed launch", async () => {
+    const w = await setup({ mode: "exit", runner: { launchRetryMs: 30 } })
+    const read = w.memory.board.thread.bind(w.memory.board)
+    let failures = 0
+    w.memory.board.thread = async (id) => {
+      if (failures++ === 0) throw new Error("board unavailable")
+      return read(id)
+    }
+    await w.runner.handle(await requestRun(w))
+    await w.runner.idle()
+    expect(failures).toBe(1)
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+    await new Promise((r) => setTimeout(r, 80))
+    await w.runner.idle()
+    await expectReady(w)
+    expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+  })
+})
+
+describe("requests it leaves alone", () => {
+  it.each([
+    ["a harness's", { as: "claude" }],
+    ["the orchestrator's", { as: "orchestrator" }],
+    ["one for another machine", { machine: "otherpc" }],
+    ["one for a run that isn't the task's", { run: OTHER }],
+  ])("ignores %s", async (_, options) => {
+    const w = await setup({ mode: "gate" })
+    await w.runner.handle(await requestRun(w))
+    await started(w)
+    expect(await w.runner.cancel(await requestCancel(w, options))).toBe(
+      "ignored"
+    )
+    expect(w.runner.state().running).toEqual([RUN])
+    const t = await thread(w)
+    expect(t.message.labels.run).toBe(label(w, "running"))
+    expect(await statuses(w)).toEqual(["started"])
+    await w.runner.cancel(await requestCancel(w))
+    await w.runner.idle()
+  })
+
+  it("doesn't stop a run through another task that names it", async () => {
+    const w = await setup({ mode: "gate" })
+    await w.runner.handle(await requestRun(w))
+    await started(w)
+    const { task } = await w.memory.team.tasks.create("demo/work", {
+      text: "Another task",
+      labels: { key: "DM-8", run: label(w, "running") },
+    })
+    expect(
+      await w.runner.cancel(await requestCancel(w, { taskId: task.id }))
+    ).toBe("ignored")
+    expect(w.runner.state().running).toEqual([RUN])
+    await w.runner.cancel(await requestCancel(w))
+    await w.runner.idle()
+  })
+
+  it("says once that a run had already ended, and changes nothing else", async () => {
+    const w = await setup({ mode: "exit" })
+    await w.runner.handle(await requestRun(w))
+    await w.runner.idle()
+    const before = (await thread(w)).message
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ignored")
+    const t = await thread(w)
+    expect(t.message.labels).toEqual(before.labels)
+    expect(t.message.task?.state).toBe(before.task?.state)
+    expect(
+      replies(t, "run-status").filter((r) => r.labels.status === "refused")
+    ).toHaveLength(1)
+  })
+})
+
+describe("a cancel asked for while the runner was off", () => {
+  it.each(["requested", "queued"])(
+    "drops a %s run instead of starting it",
+    async (state) => {
+      const w = await setup({ mode: "exit" })
+      await requestRun(w)
+      await w.memory.team.label(w.taskId, { set: { run: label(w, state) } })
+      await requestCancel(w)
+      await w.runner.recover()
+      await w.runner.idle()
+      await expectReady(w)
+      expect(await statuses(w)).toEqual(["cancelled"])
+      expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+    }
+  )
+
+  it("settles a run it left going as cancelled, and frees the task", async () => {
+    const w = await setup({ mode: "exit" })
+    await requestRun(w)
+    await w.memory.board.claims.claim(w.taskId, w.harness, 3600)
+    await w.memory.team.as(w.harness).label(w.taskId, {
+      set: {
+        run: label(w, "running"),
+        wip: w.harness,
+        "wip-until": "2026-12-24T00:00:00.000Z",
+      },
+    })
+    await requestCancel(w)
+    await w.runner.recover()
+    await expectReady(w)
+    expect(await statuses(w)).toEqual(["cancelled"])
+    expect(
+      replies(await thread(w), "session").map((r) => r.labels.status)
+    ).toEqual(["cancelled"])
+  })
+
+  it("doesn't take a harness's cancel for an admin's", async () => {
+    const w = await setup({ mode: "exit" })
+    await requestRun(w)
+    await requestCancel(w, { as: "claude" })
+    await w.runner.recover()
+    await w.runner.idle()
+    expect(await statuses(w)).toContain("started")
+  })
+})

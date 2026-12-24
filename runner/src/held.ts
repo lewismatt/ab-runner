@@ -75,6 +75,11 @@ export class HeldQueue {
     this.held.clear()
   }
 
+  /** Forgets a held request (cancelled, ABR-30). */
+  drop(run: string): void {
+    this.held.delete(run)
+  }
+
   markChecked(run: string): void {
     this.checked.add(run)
   }

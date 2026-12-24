@@ -27,7 +27,9 @@ import {
 import type { ReviewSettings } from "@ab-runner/protocol/runs/settings"
 import { profileName } from "@ab-runner/protocol/board/profile-name"
 import {
+  parseCancelRequest,
   parseRunRequest,
+  type CancelRequest,
   type RunRequest,
 } from "@ab-runner/protocol/runs/records"
 import { authorOf, type MessageView } from "./board"
@@ -75,6 +77,22 @@ export function adminAuthor(
     return trust.admins.find((admin) => same(admin, handle)) ?? null
   }
   return null
+}
+
+/**
+ * The run an admin asks this machine to cancel (ABR-30), or null when the
+ * reply isn't a cancel request for it or an admin didn't write it. Only an
+ * admin's own request counts, through the app or (`acceptOwnUser`) their own
+ * login: never the orchestrator's or a harness's.
+ */
+export function cancelRequested(
+  message: MessageView,
+  context: { machine: string; trust: Trust }
+): CancelRequest | null {
+  if (message.deleted || message.re === null) return null
+  const parsed = parseCancelRequest(message.labels)
+  if (!parsed.ok || parsed.request.machine !== context.machine) return null
+  return adminAuthor(message, context.trust) ? parsed.request : null
 }
 
 export function evaluateRequest(

@@ -40,6 +40,7 @@ admin lists.
 | Agent profile | `agent-board/projects` thread root | Control plane / admin | Authored text prefix `Agent Board agent profile v1\n` + JSON | `@ab-runner/protocol/runs/profiles` |
 | Run label | Task or chat thread root | Control plane (`requested`), runner (all subsequent states) | `run=<state>:<machine>/<harness>:<run>` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
 | Run request | Reply on task or chat thread | Control plane / trusted admin (or runner for auto-review) | `kind=run`, `run`, `machine`, `harness`, `mode`, optional `model`, `effort`, `profile`, `environment`, `override=area` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
+| Cancel request | Reply on task or chat thread | Control plane / trusted admin | `kind=run-cancel`, `run`, `machine` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
 | Run status | Reply on task or chat thread | Runner | `kind=run-status`, `run`, `status`, optional `behind` | `@ab-runner/protocol/runs/records` |
 | Session record | Reply on task or chat thread | Runner | `kind=session`, `run`, `machine`, `harness`, `status`, `exit`, `duration`, optional `model`, `effort`, `transcript` | `@ab-runner/protocol/runs/records` |
 | Handoff | Task thread / generated prompt | Agent (`kind=handoff` reply) / runner (`buildHandoffPrompt`) | `buildHandoffJson` (`version: 1`) | `@ab-runner/protocol/handoff`, `@ab-runner/protocol/tasks` |
@@ -244,6 +245,21 @@ Defined in `@ab-runner/protocol/runs/records` and
   - `mode=implement|review` (defaults to `implement` when omitted)
   - Optional: `model`, `effort`, `profile`, `environment`, `override=area`
     (starts even when another task in the same area is in flight).
+- **Cancel request (`kind=run-cancel`):** asks the runner to cancel the run the
+  thread's `run` label names. Post the reply from `cancelRequestReply({ run,
+  machine })` and leave the `run` label alone: the runner moves it.
+  - A run that is going stops, whatever it is doing. The runner gives the claim
+    back, clears `wip` and `wip-until`, posts `status=cancelled` and the session
+    reply, and moves the label to `cancelled`. The task is `ready` again at the
+    stage it was in, unless the agent had already settled it.
+  - A `requested` or `queued` run never starts: the label moves to `cancelled`
+    and the runner posts `status=cancelled`.
+  - A run that has already ended gets one `status=refused` reply saying so, and
+    nothing else changes. Repeating a request does nothing more.
+  - A request made while the runner is off is handled on its next start, for a
+    run whose label is still live, `requested` or `queued`.
+  - A runner from before this record ignores it. No `cancelled` status and an
+    unchanged label mean that the runner is off or too old.
 - **Status replies (`kind=run-status`):** posted by the runner as the run moves
   through its lifecycle (`runStatusLabels(run, status, behind?)`). Valid
   `status` values: `queued` (adds `behind=<key-or-id>`), `started`, `waiting`,
@@ -311,6 +327,12 @@ When the runner sees a message on a thread, it returns one of three verdicts:
      runner.
    - That endpoint supports `request.harness` (for example, `docker` and
      `sandbox` only accept `claude`, or `codex` with a declared budget).
+
+**Cancel requests** (`kind=run-cancel`) are accepted only from an admin, by the
+app-principal and own-user rules above, never from the orchestrator or a harness
+profile. The runner ignores, without a reply, one written by anyone else, for
+another machine, or for a run other than the one the thread's `run` label names.
+The `cancelled` label alone never stops a run.
 
 Note that `runner/src/requests.ts` enforces these rules on every request; the
 task root's `run` label alone never triggers execution because the board does
@@ -467,7 +489,9 @@ sessions/<threadId>/<run>.jsonl.gz
   with the saved `{ epoch, token }` via `tasks.held(id, proof).release()` (so a
   claim held by another live run is rejected with `claim_lost` and never
   stolen), posts `run-status=stopped` and `kind=session`, and moves `run` to
-  `stopped`. If no claim token is available, the run is still settled and the
+  `stopped`. If an admin asked to cancel that run while the runner was off, the
+  status, session and label say `cancelled` instead. If no claim token is
+  available, the run is still settled and the
   session reply notes that the task stays claimed until its lease expires.
 - During startup recovery, a runner with a Sandbox host also lists Sandboxes
   tagged with its `machine` and stops and deletes any active Sandbox tagged
