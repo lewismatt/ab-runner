@@ -41,6 +41,8 @@ admin lists.
 | Run label | Task or chat thread root | Control plane (`requested`), runner (all subsequent states) | `run=<state>:<machine>/<harness>:<run>` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
 | Run request | Reply on task or chat thread | Control plane / trusted admin (or runner for auto-review) | `kind=run`, `run`, `machine`, `harness`, `mode`, optional `model`, `effort`, `profile`, `environment`, `override=area` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
 | Cancel request | Reply on task or chat thread | Control plane / trusted admin | `kind=run-cancel`, `run`, `machine` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
+| Merge request | Reply on task thread | Control plane, for an admin | `kind=merge`, `machine`, `pr`, `head` | `@ab-runner/protocol/runs/records`, `@ab-runner/protocol/runs/request` |
+| Merge status | Reply on task thread | Runner | `kind=merge-status`, `request`, `head`, `status` | `@ab-runner/protocol/runs/records` |
 | Run status | Reply on task or chat thread | Runner | `kind=run-status`, `run`, `status`, optional `behind` | `@ab-runner/protocol/runs/records` |
 | Session record | Reply on task or chat thread | Runner | `kind=session`, `run`, `machine`, `harness`, `status`, `exit`, `duration`, optional `model`, `effort`, `transcript` | `@ab-runner/protocol/runs/records` |
 | Handoff | Task thread / generated prompt | Agent (`kind=handoff` reply) / runner (`buildHandoffPrompt`) | `buildHandoffJson` (`version: 1`) | `@ab-runner/protocol/handoff`, `@ab-runner/protocol/tasks` |
@@ -272,6 +274,47 @@ Defined in `@ab-runner/protocol/runs/records` and
   (integer code or `none`), `duration` (whole seconds), and optional `model`,
   `effort`, and `transcript` (`/sessions/<threadId>/<run>` once uploaded).
 
+### Merge requests
+
+A control plane that holds no GitHub credential asks the runner to merge an
+approved task's pull request. Post the reply from
+`mergeRequestReply({ machine, pr, head })` on the task's thread:
+
+- `kind=merge`
+- `machine=<machine name>`
+- `pr=<url>` — the pull request's own URL, the one in the task root's `pr` label
+- `head=<sha>` — the full SHA of the commit the admin reviewed
+
+Leave the task open at `stage=review` and unclaimed: the runner claims it as
+`runner-<machine>` while it works, and completes it. It takes no run slot. The
+runner answers with `kind=merge-status` replies (`mergeStatusLabels`), whose
+`request` is the message id of the request and `head` the commit it named:
+
+| `status` | Meaning |
+| --- | --- |
+| `updating` | The PR is behind main. The runner asked GitHub to update it and waits for CI on the new head. Another status follows. |
+| `merged` | GitHub shows the merge and the task is completed. |
+| `refused` | Not merged. The text says why, and the task is `ready` at `stage=review` again, or as someone else left or holds it. |
+
+- **What is merged:** only `head`, as a squash merge, and only when the PR is in
+  the project's `repo`, is the one the task names, is open, targets `main`, has
+  no conflict, and the `check` job of its `CI` workflow
+  (`.github/workflows/ci.yml`) passed on that commit.
+- **A PR that is only behind main** is updated through GitHub. The runner merges
+  the new head if CI passes on it and it is `head` plus that merge of main and
+  nothing else.
+- **A PR already merged at `head`** completes the task.
+- **Asking again:** only the newest request on a task counts, and each is
+  answered once, so a repeat merges nothing twice. After a refusal, post a new
+  request to try again. A handoff or a `verdict=changes` review posted after the
+  request withdraws it.
+- **When the outcome is unknown** (the board or GitHub stopped answering during
+  the merge), the runner posts nothing and tries again until it knows.
+- **While the runner is off,** a request waits on the thread. On start the runner
+  looks at open tasks at `stage=review` with a `pr` label.
+- **A runner from before this record** ignores it. No `merge-status` reply means
+  that the runner is off, too old, or still working.
+
 ### Handoffs and tasks
 
 Defined in `@ab-runner/protocol/handoff` and `@ab-runner/protocol/tasks`.
@@ -358,6 +401,12 @@ app-principal and own-user rules above, never from the orchestrator or a harness
 profile. The runner ignores, without a reply, one written by anyone else, for
 another machine, or for a run other than the one the thread's `run` label names.
 The `cancelled` label alone never stops a run.
+
+**Merge requests** (`kind=merge`) are accepted only from an admin through the
+app principal. The own-user rule doesn't apply, even with
+`RUNNER_ACCEPT_OWN_USER=on`, and neither the orchestrator nor a harness profile
+can ask. The runner ignores, without a reply, one written by anyone else or for
+another machine.
 
 Note that `runner/src/requests.ts` enforces these rules on every request; the
 task root's `run` label alone never triggers execution because the board does

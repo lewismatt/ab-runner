@@ -24,7 +24,7 @@ import {
   type BoardEventView,
   type MessageView,
 } from "@vercel/board"
-import type { Claims } from "./claims"
+import { TAKEN, type Claims } from "./claims"
 
 export type { MessageView, TaskView } from "@vercel/board"
 export { cliClaims, sdkClaims, type Claims, type ClaimOutcome } from "./claims"
@@ -183,10 +183,26 @@ function isHeartbeatChange(event: BoardEventView, ownProfile: string): boolean {
   )
 }
 
+/** Reply kinds that ask this machine for something, and the feed event each makes. */
+const REQUEST_KINDS = new Map<string, "request" | "cancel" | "merge">([
+  ["run", "request"],
+  ["run-cancel", "cancel"],
+  ["merge", "merge"],
+])
+
+/** A task the runner itself holds (ABR-31). Its calls throw once the claim is lost. */
+export type RunnerClaim = {
+  renew(): Promise<void>
+  release(): Promise<void>
+  complete(result: string): Promise<void>
+}
+
 export type BoardFeedEvent =
   | { kind: "request"; cursor: string; message: MessageView }
   /** An admin's `kind=run-cancel` reply for this machine (ABR-30), still to be checked. */
   | { kind: "cancel"; cursor: string; message: MessageView }
+  /** A `kind=merge` reply for this machine (ABR-31), still to be checked. */
+  | { kind: "merge"; cursor: string; message: MessageView }
   | { kind: "registry"; cursor: string }
   | { kind: "activity"; cursor: string; channel: string; threadId: string }
   | { kind: "cursor"; cursor: string }
@@ -305,19 +321,16 @@ export class RunnerBoard {
       for (const event of page.events) {
         cursor = event.cursor
         const msg = event.message
+        const asks = REQUEST_KINDS.get(msg?.labels?.kind ?? "")
         if (
           event.type === "message.posted" &&
           msg &&
           msg.re !== null &&
-          (msg.labels?.kind === "run" || msg.labels?.kind === "run-cancel") &&
+          asks &&
           msg.labels.machine === machine
         ) {
           emitted = true
-          yield {
-            kind: msg.labels.kind === "run" ? "request" : "cancel",
-            cursor: event.cursor,
-            message: msg,
-          }
+          yield { kind: asks, cursor: event.cursor, message: msg }
           continue
         }
         if (msg?.channel === REGISTRY_CHANNEL) {
@@ -365,6 +378,27 @@ export class RunnerBoard {
     labels: Record<string, string>
   ): Promise<MessageView> {
     return this.self.reply(id, { text, labels })
+  }
+
+  /**
+   * Claims a task as the runner's own profile (ABR-31), or null when it can't
+   * be claimed now. The claim is this process's alone: a harness never holds it.
+   */
+  async claimAsRunner(
+    id: string,
+    leaseSeconds: number
+  ): Promise<RunnerClaim | null> {
+    try {
+      const claim = await this.self.tasks.claim(id, { lease: leaseSeconds })
+      return {
+        renew: async () => void (await claim.renew(leaseSeconds)),
+        release: async () => void (await claim.release()),
+        complete: async (result) => void (await claim.complete(result)),
+      }
+    } catch (error) {
+      if (error instanceof BoardError && TAKEN.includes(error.code)) return null
+      throw error
+    }
   }
 
   /**

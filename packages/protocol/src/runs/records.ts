@@ -130,6 +130,57 @@ export function parseCancelRequest(
   return { ok: true, request: { run: l.run, machine: l.machine } }
 }
 
+/** A full commit SHA, as GitHub writes it. */
+export const COMMIT_SHA = /^[0-9a-f]{40}$/
+
+/** A pull request's own URL, as handoffs write the `pr` label. */
+export const PULL_URL =
+  /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/[1-9]\d*$/
+
+/**
+ * An admin's request to merge a task's pull request (ABR-31): a `kind=merge`
+ * reply on the task. `head` is the reviewed commit, and nothing else is merged.
+ * Who wrote it is checked apart.
+ */
+export type MergeRequest = { machine: string; pr: string; head: string }
+
+/** The merge request a reply's labels make, or why they make none. */
+export function parseMergeRequest(
+  labels: Record<string, string> | undefined
+): { ok: true; request: MergeRequest } | { ok: false; problem: string } {
+  const l = labels ?? {}
+  if (l.kind !== "merge") return { ok: false, problem: "not a merge request" }
+  if (!MACHINE_NAME.test(l.machine ?? ""))
+    return { ok: false, problem: `machine="${l.machine ?? ""}" is malformed` }
+  if (!PULL_URL.test(l.pr ?? ""))
+    return { ok: false, problem: `pr="${l.pr ?? ""}" isn't a pull request` }
+  if (!COMMIT_SHA.test(l.head ?? ""))
+    return { ok: false, problem: `head="${l.head ?? ""}" isn't a full SHA` }
+  return { ok: true, request: { machine: l.machine, pr: l.pr, head: l.head } }
+}
+
+export const MERGE_STATUSES = [
+  /** The PR was behind main: the runner asked GitHub to update it and waits for CI. */
+  "updating",
+  /** GitHub shows the merge, and the task is completed. */
+  "merged",
+  /** Not merged; the reply's text says why, and the task stays in review. */
+  "refused",
+] as const
+export type MergeStatus = (typeof MERGE_STATUSES)[number]
+
+/**
+ * A `kind=merge-status` reply's labels (ABR-31). `request` is the message id
+ * of the merge request it answers, and `head` the commit that request named.
+ */
+export function mergeStatusLabels(
+  request: string,
+  head: string,
+  status: MergeStatus
+): Record<string, string> {
+  return { kind: "merge-status", request, head, status }
+}
+
 export const RUN_STATUSES = [
   "queued",
   "started",

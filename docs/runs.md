@@ -68,6 +68,26 @@ runner was off is handled when it starts. On the runner's own machine,
 uncommitted work stays in the task's worktree. Stop and replies to a run still
 go only through the live view.
 
+## Merging an approved pull request
+
+When an admin approves a task in the app, the app asks the runner to merge the
+task's pull request, because the app has no GitHub sign-in. The request names the
+pull request and the commit that was reviewed. The runner checks that an admin
+wrote it through the app, then squash-merges that commit with the agent user's
+`gh` login, and completes the task once GitHub shows the merge.
+
+It merges only when the pull request is open, belongs to the task's repository,
+has no conflict with main, and passed CI on that commit. A pull request that is
+only behind main is updated through GitHub first; the runner waits up to 20
+minutes for CI on the updated head, and merges it only if it adds nothing but
+main to the reviewed commit.
+
+If it can't merge, it posts the reason on the thread, merges nothing, and leaves
+the task in review. Approve again once that is fixed. Approving twice merges
+once, a pull request that is already merged at that commit just completes the
+task, and a request made while the runner was off is handled when it starts. A
+merge takes no slot, and holds the task meanwhile so that no run starts on it.
+
 ## Network
 
 The runner only calls out: to the board, to GitHub and to the endpoints. It

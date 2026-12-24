@@ -28,8 +28,10 @@ import type { ReviewSettings } from "@ab-runner/protocol/runs/settings"
 import { profileName } from "@ab-runner/protocol/board/profile-name"
 import {
   parseCancelRequest,
+  parseMergeRequest,
   parseRunRequest,
   type CancelRequest,
+  type MergeRequest,
   type RunRequest,
 } from "@ab-runner/protocol/runs/records"
 import { authorOf, type MessageView } from "./board"
@@ -93,6 +95,22 @@ export function cancelRequested(
   const parsed = parseCancelRequest(message.labels)
   if (!parsed.ok || parsed.request.machine !== context.machine) return null
   return adminAuthor(message, context.trust) ? parsed.request : null
+}
+
+/**
+ * The merge an admin asks for (ABR-31), on any machine, or null when the reply
+ * isn't a merge request or an admin didn't write it through the app. Their own
+ * login doesn't count here, even with `acceptOwnUser`: a merge can't be undone.
+ */
+export function mergeRequested(
+  message: MessageView,
+  trust: Trust
+): { request: MergeRequest; admin: string } | null {
+  if (message.deleted || message.re === null) return null
+  const parsed = parseMergeRequest(message.labels)
+  if (!parsed.ok) return null
+  const admin = adminAuthor(message, { ...trust, acceptOwnUser: false })
+  return admin ? { request: parsed.request, admin } : null
 }
 
 export function evaluateRequest(

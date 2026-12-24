@@ -8,6 +8,7 @@ import {
   AREA_OVERRIDE,
   type CancelRequest,
   formatRunLabel,
+  type MergeRequest,
   parseRunLabel,
   type RunLabel,
   type RunMode,
@@ -172,6 +173,27 @@ export function cancelRequestReply(request: CancelRequest): {
       kind: "run-cancel",
       run: request.run,
       machine: request.machine,
+    },
+  }
+}
+
+/**
+ * The reply that asks the runner to merge a task's pull request at the
+ * reviewed commit and then complete the task (ABR-31). The task stays as it
+ * is until the runner answers with a `kind=merge-status` reply. A runner from
+ * before this ignores the reply.
+ */
+export function mergeRequestReply(request: MergeRequest): {
+  text: string
+  labels: Record<string, string>
+} {
+  return {
+    text: `Merge requested on ${request.machine}: ${request.pr} at ${request.head}`,
+    labels: {
+      kind: "merge",
+      machine: request.machine,
+      pr: request.pr,
+      head: request.head,
     },
   }
 }

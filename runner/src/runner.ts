@@ -29,6 +29,8 @@ import {
   type Endpoint,
 } from "@ab-runner/protocol/runs/endpoints"
 import type { SessionLog } from "./log"
+import type { MergeIO } from "./merge"
+import { MergeDesk, type MergeOutcome } from "./merge-requests"
 import { projectFor, type RunnerRegistry } from "./registry"
 import {
   cancelRequested,
@@ -134,6 +136,10 @@ export type RunnerOptions = Omit<RunDeps, "board" | "adapter" | "machine"> & {
   prOpen?: PrOpen
   /** Interval between checks of requests queued behind a busy area (AB-116). */
   areaCheckMs?: number
+  /** GitHub, for merging approved pull requests (ABR-31); absent, merge requests are left alone. */
+  mergeIO?: MergeIO
+  /** How long a merge request that failed on the way waits before it's tried again. */
+  mergeRetryMs?: number
   /** How long a request whose launch failed waits before it's tried again (AB-140). */
   launchRetryMs?: number
 }
@@ -166,6 +172,7 @@ export class Runner {
   private readonly autoReview: AutoReviewer
   private readonly heartbeat: HeartbeatScheduler
   private readonly heldQueue: HeldQueue
+  private readonly merges: MergeDesk | null
   private areaTimer: ReturnType<typeof setInterval> | undefined
   private maintenanceTimer: ReturnType<typeof setInterval> | undefined
   private sweepTimer: ReturnType<typeof setInterval> | undefined
@@ -269,6 +276,21 @@ export class Runner {
       enqueueReleased: (run, item) => this.slots.enqueue(run, item),
       onReleased: () => this.pump(),
     })
+
+    this.merges = options.mergeIO
+      ? new MergeDesk({
+          board: options.board,
+          machine: options.machine,
+          io: options.mergeIO,
+          registry: () => this.refresh(),
+          trust: (registry) => this.trust(registry),
+          signal: this.abort.signal,
+          now: this.now,
+          log: this.log,
+          retryMs: options.mergeRetryMs,
+          onMerged: (taskId) => void this.tidyWorktrees(taskId),
+        })
+      : null
   }
 
   /** Free slots and waiting requests, for the heartbeat (AB-66) and tests. */
@@ -485,6 +507,14 @@ export class Runner {
       runStatusLabels(run, "refused")
     )
     return "ended"
+  }
+
+  /**
+   * Acts on one merge reply (ABR-31). It takes no slot, and works while
+   * draining: what isn't merged when the runner stops is left for the next one.
+   */
+  async merge(message: MessageView): Promise<MergeOutcome> {
+    return this.merges ? this.merges.handle(message) : "ignored"
   }
 
   /**
@@ -805,7 +835,8 @@ export class Runner {
    * the request reply is what's checked), and runs it left `running` or
    * `waiting` when it stopped without settling them, which are settled now
    * (AB-77). A run or request an admin cancelled meanwhile ends as
-   * `cancelled` instead (ABR-30).
+   * `cancelled` instead (ABR-30). Merges asked for meanwhile are done too
+   * (ABR-31), without holding up the start.
    */
   async recover(): Promise<void> {
     const registry = this.cache.current ?? (await this.refresh())
@@ -819,6 +850,14 @@ export class Runner {
         return []
       })
       for (const task of tasks) {
+        if (this.merges && task.labels?.stage === "review" && task.labels.pr)
+          await this.options.board.thread(task.id).then(
+            (thread) => this.merges!.recover(thread, registry),
+            (error) =>
+              this.log(
+                `looking for a merge request on ${task.id} failed: ${String(error)}`
+              )
+          )
         const label = parseRunLabel(task.labels?.run)
         if (!label || label.machine !== this.options.machine) continue
         const cancels = (reply: MessageView) =>
@@ -1154,6 +1193,10 @@ export class Runner {
             await this.cancel(event.message).catch((error) =>
               this.log(`cancel ${event.message.id} failed: ${String(error)}`)
             )
+          } else if (event.kind === "merge") {
+            this.autoReview.invalidateTask(event.message.re!)
+            // Not awaited: it can wait minutes for CI, and the feed goes on.
+            void this.merge(event.message)
           }
         },
       })
@@ -1227,6 +1270,7 @@ export class Runner {
     this.areaTimer = undefined
     this.clearLaunchRetries()
     await this.heldQueue.idle()
+    await this.merges?.idle()
     await this.sweeping
     await this.heartbeat.idleUsage()
     await this.options.transcripts?.stop()
@@ -1237,6 +1281,7 @@ export class Runner {
   async idle(): Promise<void> {
     while (this.runs.size > 0)
       await Promise.all([...this.runs.values()].map((r) => r.done))
+    await this.merges?.idle()
     await this.heartbeat.idle()
   }
 }

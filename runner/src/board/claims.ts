@@ -52,7 +52,7 @@ export interface Claims {
 }
 
 /** Codes that mean a claim can't be had now. */
-const TAKEN = [
+export const TAKEN = [
   "task_claimed",
   "task_waiting",
   "task_blocked",

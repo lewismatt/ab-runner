@@ -29,6 +29,44 @@ function succeeds(command: string, args: string[], env: Env) {
   })
 }
 
+export type CommandResult = {
+  /** Null when it never started or was killed. */
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+/** Runs a command with its two streams apart, bounded by `timeoutMs`. Never throws. */
+export function runCommand(
+  command: string,
+  args: readonly string[],
+  env: Env,
+  timeoutMs: number
+): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      env: env as NodeJS.ProcessEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+    })
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    child.stdout.on("data", (d: Buffer) => out.push(d))
+    child.stderr.on("data", (d: Buffer) => err.push(d))
+    child.on("error", (error) =>
+      resolve({ code: null, stdout: "", stderr: error.message })
+    )
+    child.on("close", (code) =>
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString(),
+        stderr: Buffer.concat(err).toString(),
+      })
+    )
+  })
+}
+
 /** Reports the agent user's login without reading or exporting a stored token. */
 export async function checkGitHubCli(
   base: Env,
