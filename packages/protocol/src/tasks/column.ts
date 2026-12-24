@@ -25,6 +25,8 @@ export function columnFor(
     return stageLabel === "backlog" ? "backlog" : "inbox"
   }
 
+  // A question waits on a person, like a review or a blocked task (AB-198).
+  const inReview = stageLabel === "review" || stageLabel === "question"
   switch (state) {
     case "completed":
       return "done"
@@ -36,9 +38,9 @@ export function columnFor(
     case "waiting":
       return "ready"
     case "ready":
-      return stageLabel === "review" ? "review" : "ready"
+      return inReview ? "review" : "ready"
     case "claimed":
-      if (stageLabel === "review") return "review"
+      if (inReview) return "review"
       return leaseLapsed ? "ready" : "in_progress"
   }
 }

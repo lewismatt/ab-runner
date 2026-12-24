@@ -31,7 +31,8 @@
    tasks.
 5. It claims the task for the harness, makes a worktree on the task's branch
    and writes a brief: the task and the command that reads its thread, the
-   latest review, how to hand off, and board rules for filing follow-up work.
+   latest review, the questions a person has answered, how to hand off or ask a
+   person, and board rules for filing follow-up work.
    Runs get no `RUNNER_*` variables, so the brief's `--check` command sets the
    team (and portable mode) itself. With `RUNNER_TOOLS_REPO` set, it first
    brings the board tools checkout to the board app's newest main (installing
@@ -44,6 +45,15 @@
 7. When the agent hands off, or stops, the runner records the session on the
    thread, uploads the transcript, and cleans up (sweeping only the finished
    task's worktree ledger entry; startup and hourly sweeps check the rest).
+
+## Asking a person
+
+An agent that needs a person's decision posts a question on the task's thread,
+with two to four named options or none, sets the task's `stage` to `question`
+and releases it, which ends the run. The runner starts nothing on the task while
+the question is open. The answer puts the task back at the stage it was in, and
+the next run's brief has the question and the answer. An answer does not start a
+run by itself.
 
 ## Cancelling a run
 

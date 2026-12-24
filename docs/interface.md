@@ -44,6 +44,8 @@ admin lists.
 | Run status | Reply on task or chat thread | Runner | `kind=run-status`, `run`, `status`, optional `behind` | `@ab-runner/protocol/runs/records` |
 | Session record | Reply on task or chat thread | Runner | `kind=session`, `run`, `machine`, `harness`, `status`, `exit`, `duration`, optional `model`, `effort`, `transcript` | `@ab-runner/protocol/runs/records` |
 | Handoff | Task thread / generated prompt | Agent (`kind=handoff` reply) / runner (`buildHandoffPrompt`) | `buildHandoffJson` (`version: 1`) | `@ab-runner/protocol/handoff`, `@ab-runner/protocol/tasks` |
+| Question | Reply on task thread | Agent | `kind=question`, `from=implement\|review`; the task root's `stage=question` | `@ab-runner/protocol/tasks/question` |
+| Answer | Reply on task thread | Control plane, for a person | `kind=answer`, `question=<message id>`, optional `option=<n>` | `@ab-runner/protocol/tasks/question` |
 
 ### Config thread
 
@@ -215,8 +217,8 @@ Defined in `@ab-runner/protocol/runs/records` and
   `failed`, `stopped`, `cancelled`. Live states (`LIVE_RUN_STATES`) are
   `requested`, `queued`, `running`, `waiting`, and `limited`. A task accepts a
   new request only when it has a key, is `ready` and unclaimed, has no live run
-  other than `queued`, and — if it is at `stage=review` — has `review=agent`
-  (`runRefusal`). Tasks outside `stage=review` (for example, implementation
+  other than `queued`, isn't at `stage=question`, and — if it is at
+  `stage=review` — has `review=agent` (`runRefusal`). Tasks outside `stage=review` (for example, implementation
   tasks) are eligible regardless of `reviewPolicy`.
 - **Review eligibility (`reviewRefusal`, `canReview`):** before claiming a
   review run, the runner checks the full thread for `stage=review`, effective
@@ -279,7 +281,30 @@ The runner builds each run's prompt from the full task thread using
 `version: 1`). It wraps board text in fenced blocks with `CONTEXT_NOTICE`
 marking it as untrusted task context, not system instructions, and includes the
 latest `kind=review` reply, task metadata, acceptance criteria (`ac=<indices>`),
-latest `kind=handoff` reply, project agent notes, and CLI commands.
+latest `kind=handoff` reply, up to three of the latest answered questions,
+project agent notes, and CLI commands.
+
+### Questions for a person
+
+An agent that needs a decision asks it on the task's thread instead of blocking
+the task, because only a task's owner can unblock it.
+
+- **Asking:** post a reply with the text from `formatQuestion` and the labels
+  from `questionLabels(from)`, where `from` is the stage the task is at. Then
+  set the root's `stage=question`, unset `wip` and `wip-until`, and release the
+  claim. The text is the question, optional context, and two to four numbered
+  options (`1. **Name** (recommended): what it leads to`) or none. `parseQuestion`
+  reads it back; text in another shape has no options and is answered in words.
+- **While it is open:** the task is `ready` on the board but waits on a person
+  (`waitsForAnswer`). It shows in Review, `runRefusal` refuses a request, and the
+  runner refuses one that reaches it. Agents must skip `stage=question`.
+- **Answering:** claim the task so that one answer wins, post the reply from
+  `answerReply({ question, option, text })`, set `stage` back to
+  `askedFrom(question)` and release. An answer names its question, so one to a
+  replaced question settles nothing. Asking again replaces the open question.
+- **A runner or app from before this** reads `stage=question` as
+  `implement` and would start a run, so update both before agents ask this way.
+  A task blocked with `needs_input` works as before.
 
 ## Trust rules for a run request
 

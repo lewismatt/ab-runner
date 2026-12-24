@@ -58,6 +58,8 @@ export function runRefusal(task: RunnableTask): string | null {
   if (!task.key) return "Only a task with a key can be run."
   if (task.nativeState !== "ready")
     return "Only a ready task that nobody holds can be run."
+  if (task.stage === "question")
+    return "This task waits for a person's answer. Answer its question first."
   if (task.stage === "review") {
     if (task.reviewPolicy !== "agent") return "Only agent review can run here."
   }
