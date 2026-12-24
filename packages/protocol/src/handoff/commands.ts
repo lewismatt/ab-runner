@@ -150,19 +150,31 @@ function worktree(input: CommandInput, trailAnd = false): string {
   pnpm install --frozen-lockfile${trailAnd ? " &&" : ""}${pushNote}`
 }
 
-function blockBlock(id: string, team: string): CommandBlock {
-  return {
-    id: "block",
-    title: "If blocked on a person",
-    script: `${setup(id, team)}
-QUESTION="\${QUESTION:?Set QUESTION to the question for a person}"
-BLOCK_KIND="\${BLOCK_KIND:-needs_input}"   # or awaiting_approval
+/** The question file's shape (`parseQuestion`), as the ask block shows it. */
+const QUESTION_EXAMPLE = `**Question:** <the decision, as one question>
 
-# Only a person can answer or approve something? Ask in the thread, then block:
+<what they need to know to decide, if anything>
+
+1. **<Option>** (recommended): <one line on what it leads to>
+2. **<Option>**: <one line on what it leads to>`
+
+function askBlock(id: string, team: string, from: CommandRole): CommandBlock {
+  return {
+    id: "ask",
+    title: "If only a person can decide",
+    script: `${setup(id, team)}
+QUESTION_FILE="\${QUESTION_FILE:-question.md}"
+# Write $QUESTION_FILE first, with 2 to 4 options, or none for a written answer:
+#
+${QUESTION_EXAMPLE.split("\n")
+  .map((line) => `# ${line}`.trimEnd())
+  .join("\n")}
+
+# Ask, then stop: the answer returns the task to Ready at stage=${from}.
 $B tasks renew "$ID" --lease 1h --as "$ME" &&
-  $B reply "$ID" "$QUESTION" --as "$ME" &&
-  $B label "$ID" --unset wip --unset wip-until --as "$ME" &&
-  $B tasks block "$ID" "$QUESTION" --kind "$BLOCK_KIND" --as "$ME"`,
+  $B reply "$ID" --file "$QUESTION_FILE" --label kind=question --label from=${from} --as "$ME" &&
+  $B label "$ID" stage=question --unset wip --unset wip-until --as "$ME" &&
+  $B tasks release "$ID" --as "$ME"`,
   }
 }
 
@@ -286,7 +298,7 @@ ${summaryReply}
 ${route}
 # Then stop your heartbeat and any servers you started.`,
     },
-    blockBlock(id, input.team),
+    askBlock(id, input.team, "implement"),
   ]
 }
 
@@ -339,8 +351,8 @@ ${REVIEW_COMMAND} --post
 # Then stop your heartbeat and any servers you started.`,
     },
     {
-      ...blockBlock(id, input.team),
-      title: "Route C: If blocked on a person",
+      ...askBlock(id, input.team, "review"),
+      title: "Route C: If only a person can decide",
     },
   ]
 }

@@ -3,6 +3,7 @@ import type { MessageView } from "../board/types.ts"
 import { parseAcceptanceCriteria } from "./ac.ts"
 import { resolveColumn } from "./column.ts"
 import { parseRunLabel } from "../runs/records.ts"
+import { readQuestions } from "./question.ts"
 import { runQueuedBehind, runStartedAt } from "../runs/request.ts"
 import type {
   ById,
@@ -19,7 +20,12 @@ import type {
 
 const VALID_PRIORITIES = new Set<TaskPriority>(TASK_PRIORITIES)
 const VALID_REVIEW_POLICIES = new Set<ReviewPolicy>(REVIEW_POLICIES)
-const VALID_STAGES = new Set<TaskStage>(["backlog", "implement", "review"])
+const VALID_STAGES = new Set<TaskStage>([
+  "backlog",
+  "implement",
+  "review",
+  "question",
+])
 
 /** Extracts the profile/agent handle from a board actor string. */
 export function extractProfile(actor: string): string {
@@ -223,6 +229,7 @@ export function mapTask(
       : []
 
   const replies = collectReplies(input)
+  const questions = readQuestions(replies)
 
   return {
     id: message.id,
@@ -255,6 +262,11 @@ export function mapTask(
     reason: task?.reason ?? null,
     latestHandoff: findLatestReplyByKind(replies, "handoff"),
     latestReview: findLatestReplyByKind(replies, "review"),
+    openQuestion: questions.open ? toTaskReply(questions.open) : null,
+    answers: questions.answered.map(({ question, answer }) => ({
+      question: question ? toTaskReply(question) : null,
+      answer: toTaskReply(answer),
+    })),
     runStartedAt: runStartedAtFor(labels, replies),
     runQueuedBehind: runQueuedBehindFor(labels, replies),
     labels: { ...labels },

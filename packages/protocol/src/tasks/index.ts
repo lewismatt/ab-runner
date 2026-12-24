@@ -17,9 +17,23 @@ export {
   type FlowTask,
 } from "./flow.ts"
 export { extractProfile, mapTask, mapTasks, toTaskReply } from "./map.ts"
+export {
+  answerReply,
+  askedFrom,
+  formatQuestion,
+  parseQuestion,
+  questionLabels,
+  readQuestions,
+  waitsForAnswer,
+  type AskingStage,
+  type Question,
+  type QuestionInput,
+  type QuestionOption,
+} from "./question.ts"
 export { retimeTask } from "./retime.ts"
 export type {
   AcceptanceCriterion,
+  AnsweredQuestion,
   ById,
   DuplicateKeyGroup,
   MapTaskOptions,

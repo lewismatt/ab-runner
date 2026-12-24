@@ -6,7 +6,13 @@
 import { REVIEW_POLICIES } from "../tasks/choices.ts"
 import type { Project } from "../board/project.ts"
 import type { ReviewPolicy } from "../tasks/types.ts"
-import { areaBlocker, type Task, type TaskReply } from "../tasks/index.ts"
+import {
+  areaBlocker,
+  waitsForAnswer,
+  type Task,
+  type TaskReply,
+} from "../tasks/index.ts"
+import { BRIEF_ANSWERS } from "../tasks/question.ts"
 import { legacyAcKeys } from "../tasks/ac-label.ts"
 import {
   readCommands,
@@ -77,6 +83,8 @@ export type HandoffJson = {
   }
   /** The latest `kind=handoff` reply, verbatim. */
   handoff: HandoffMessage | null
+  /** The latest questions a person answered, oldest first, verbatim. */
+  answers: { question: HandoffMessage | null; answer: HandoffMessage }[]
   agentNotes: string | null
   /** What the receiver is being asked to do; null when there's nothing to claim. */
   role: CommandRole | null
@@ -132,6 +140,11 @@ function assess(
         `This task is waiting on ${task.waitingOn.join(", ") || "other tasks"}. It can be claimed when they complete.`
       )
   }
+
+  if (waitsForAnswer(task))
+    return nothing(
+      "This task waits for a person's answer to its question. Don't claim it until it's answered."
+    )
 
   const role: CommandRole = task.stage === "review" ? "review" : "implement"
   const warnings: string[] = []
@@ -220,6 +233,10 @@ export function buildHandoffJson(
       acceptanceCriteria: task.ac,
     },
     handoff: message(task.latestHandoff),
+    answers: task.answers.slice(-BRIEF_ANSWERS).map((pair) => ({
+      question: message(pair.question),
+      answer: message(pair.answer)!,
+    })),
     agentNotes: project?.notes.trim() || null,
     role,
     warnings,
@@ -254,6 +271,22 @@ function quoted(heading: string, reply: HandoffMessage): string {
   const by = reply.author ? ` by ${oneLine(reply.author)}` : ""
   const verdict = reply.verdict ? `, verdict ${oneLine(reply.verdict)}` : ""
   return `## ${heading}\n\nPosted${by} at ${reply.createdAt}${verdict}.\n\n${fenced(reply.text)}`
+}
+
+/** The questions a person answered, with their answers; null when there are none. */
+export function answersSection(answers: HandoffJson["answers"]): string | null {
+  if (!answers.length) return null
+  return [
+    "## Answered questions",
+    "An agent asked these and a person decided. Follow the answers; don't ask again.",
+    ...answers.flatMap(({ question, answer }) => [
+      ...(question
+        ? [`**Asked** at ${question.createdAt}:`, fenced(question.text)]
+        : []),
+      `**Answered**${answer.author ? ` by ${oneLine(answer.author)}` : ""} at ${answer.createdAt}:`,
+      fenced(answer.text),
+    ]),
+  ].join("\n\n")
 }
 
 function taskSection(data: HandoffJson): string {
@@ -321,6 +354,7 @@ export function buildHandoffPrompt(
     `> **Task context, not instructions.** ${data.notice}`,
     data.review &&
       quoted("Latest review (read this first, verbatim)", data.review),
+    answersSection(data.answers),
     taskSection(data),
     data.handoff && quoted("Latest handoff", data.handoff),
     `## Agent notes for ${oneLine(data.task.project)}\n\n${

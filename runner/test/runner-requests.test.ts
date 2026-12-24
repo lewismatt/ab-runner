@@ -29,6 +29,25 @@ describe("which requests run, and when", () => {
     await w.runner.idle()
   })
 
+  it("starts nothing while the task's question is open", async () => {
+    const w = await setup({ mode: "exit" })
+    await w.memory.team.label(w.taskId, { set: { stage: "question" } })
+    expect(await w.runner.handle(await requestRun(w))).toBe("queued")
+    await w.runner.idle()
+    const t = await thread(w)
+    expect(
+      replies(t, "run-status").map((r) => [r.labels.status, r.text])
+    ).toEqual([
+      [
+        "refused",
+        "Not started: This task waits for a person's answer to its question. Don't claim it until it's answered.",
+      ],
+    ])
+    expect(t.message.task?.state).toBe("ready")
+    expect(t.message.labels.stage).toBe("question")
+    expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+  })
+
   it("refuses a request written with a harness profile, once", async () => {
     const w = await setup({ mode: "exit" })
     const forged = await requestRun(w, RUN, w.taskId, "claude")

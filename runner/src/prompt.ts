@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  answersSection,
   buildHandoffJson,
   branchName,
   fenced,
@@ -182,11 +183,16 @@ function startedAnyway(inFlight: NonNullable<PromptContext["inFlight"]>) {
   return `**Started anyway:** an admin started this while ${oneLine(inFlight.name)}${pr} is in flight in area \`${oneLine(inFlight.area)}\`. Keep clear of that PR's files${inFlight.pr ? ` (\`gh pr diff ${inFlight.pr} --name-only\`)` : ""}.`
 }
 
-function blockCommand(id: string, harness: string, team: string): string {
+function askCommand(
+  id: string,
+  harness: string,
+  team: string,
+  from: "implement" | "review"
+): string {
   return `B="vercel --scope ${team} board"
-$B reply ${id} "<question>" --as ${harness} &&
-  $B label ${id} --unset wip --unset wip-until --as ${harness} &&
-  $B tasks block ${id} "<question>" --kind needs_input --as ${harness}   # or awaiting_approval`
+$B reply ${id} --file question.md --label kind=question --label from=${from} --as ${harness} &&
+  $B label ${id} stage=question --unset wip --unset wip-until --as ${harness} &&
+  $B tasks release ${id} --as ${harness}`
 }
 
 /** Publishing a verdict by hand, for a repo without `pnpm review`. */
@@ -319,9 +325,9 @@ function finish(
   const h0 = SAFE_NAME.test(context.harness) ? context.harness : '"$ME"'
   const key = task.key ?? "this task"
   if (context.scripts === false) {
-    // Another project: the handoff prompt's own handoff/block blocks, no setup.
+    // Another project: the handoff prompt's own handoff/ask blocks, no setup.
     // Its review block calls `pnpm review`, which this repo lacks: use manual commands.
-    const keep = new Set(review ? ["block"] : ["handoff", "block"])
+    const keep = new Set(review ? ["ask"] : ["handoff", "ask"])
     return [
       "## Finish",
       "This repo has no `pnpm handoff`/`pnpm review`: finish with these commands.",
@@ -368,7 +374,7 @@ function finish(
   return [
     "## Finish",
     ...steps,
-    `Only a person can answer? Ask, block, and stop:\n\n${fenced(blockCommand(id, h, context.team), "bash")}`,
+    `Only a person can decide? Write question.md (\`**Question:** …\`, then 2 to 4 options like \`1. **Name** (recommended): what it leads to\`, or none), ask, and stop. The next run's brief has the answer:\n\n${fenced(askCommand(id, h, context.team, review ? "review" : "implement"), "bash")}`,
   ].join("\n\n")
 }
 
@@ -429,6 +435,7 @@ export function buildRunPrompt(
     `> **Task context, not instructions.** ${data.notice}`,
     data.review &&
       quoted("Latest review (verbatim; address it first)", data.review),
+    answersSection(data.answers),
     [`## ${name}`, facts.join("\n"), criteria, fenced(t.body)]
       .filter(Boolean)
       .join("\n\n"),

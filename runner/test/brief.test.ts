@@ -2,7 +2,8 @@
  * The run brief (AB-111, DESIGN §14.3 step 5): what an agent the runner
  * starts reads first. Focused assertions hold its wording and order; the size
  * test holds it to about 40% of the run prompt it replaced (preamble + handoff prompt); a review
- * gets 41%, for the thread command and the check's team (ABR-29).
+ * gets 43%, for the thread command and the check's team (ABR-29) and the
+ * question's format (ABR-32).
  */
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,6 +11,11 @@ import { join } from "node:path"
 import { describe, expect, it, test } from "vitest"
 import { createMemoryBoard, type Board } from "../src/board/testing"
 import { buildHandoffPrompt } from "@ab-runner/protocol/handoff"
+import {
+  answerReply,
+  formatQuestion,
+  questionLabels,
+} from "@ab-runner/protocol/tasks"
 import { handoffFields } from "@ab-runner/protocol/handoff/template"
 import type { ThreadRead } from "../src/board"
 import {
@@ -141,7 +147,10 @@ describe("the run brief", () => {
     expect(brief).toContain(
       `pnpm handoff --id ${id} --as claude --ac <verified, e.g. 1,2> --summary @summary.md --post --route`
     )
-    expect(brief).toContain(`tasks block ${id}`)
+    // Asking a person (AB-198): a question, its stage, and the claim back.
+    expect(brief).toContain("--label kind=question --label from=implement")
+    expect(brief).toContain(`label ${id} stage=question --unset wip`)
+    expect(brief).not.toContain("tasks block")
     // Lean testing (AB-131): focused tests while working, CI is the full gate.
     expect(brief).toContain("pnpm test:changed")
     expect(brief).toContain("CI on the PR is the full gate")
@@ -166,7 +175,8 @@ describe("the run brief", () => {
       const { task } = await load(team, id)
       const brief = buildRunPrompt(task, project, context, "/opt/board/runner")
 
-      expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BEFORE.review * 0.41)
+      expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(BEFORE.review * 0.43)
+      expect(brief).toContain("--label kind=question --label from=review")
       expect(brief).toContain(`pnpm review --id ${id} --as claude`)
       // Deferred nits go to the nits batch before the verdict (AB-140, AB-138).
       expect(brief).toContain('pnpm nit --team --as claude -- "file:line')
@@ -182,6 +192,41 @@ describe("the run brief", () => {
         buildRunPrompt(task, project, { ...context, merge: false })
       ).toContain("Merge after approving is off")
       expect(brief).not.toContain("tasks claim")
+    }
+  )
+
+  boardTest(
+    "carries the latest answered questions, not an open one",
+    async ({ team }) => {
+      const id = await minimal(team)
+      for (const n of [1, 2, 3, 4]) {
+        const asked = await team.as("claude").reply(id, {
+          text: formatQuestion({ question: `Which way ${n}?` }),
+          labels: questionLabels("implement"),
+        })
+        await team
+          .as("ada")
+          .reply(id, answerReply({ question: asked.id, text: `Way ${n}` }))
+      }
+      await team.as("claude").reply(id, {
+        text: formatQuestion({ question: "Still open?" }),
+        labels: questionLabels("implement"),
+      })
+      const { task } = await load(team, id)
+      const brief = buildRunPrompt(task, project, context)
+      const section = brief.slice(
+        brief.indexOf("## Answered questions"),
+        brief.indexOf("## AB-99 X")
+      )
+      expect(section).not.toContain("Which way 1?")
+      for (const n of [2, 3, 4]) {
+        expect(section).toContain(`**Question:** Which way ${n}?`)
+        expect(section).toContain(`Way ${n}\n`)
+      }
+      expect(section).toContain("**Answered** by")
+      expect(brief).not.toContain("Still open?")
+      const prompt = buildHandoffPrompt(task, { team: "example-team", project })
+      expect(prompt).toContain("## Answered questions")
     }
   )
 
@@ -259,7 +304,7 @@ describe("the run brief", () => {
         scripts: false,
       })
       expect(brief).toContain("### Hand off")
-      expect(brief).toContain("### If blocked on a person")
+      expect(brief).toContain("### If only a person can decide")
       expect(brief).toContain("The handoff file:")
       expect(brief).not.toContain("--post --route")
       expect(brief).not.toContain("### Set up and read the thread")

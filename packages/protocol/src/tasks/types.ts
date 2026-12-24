@@ -15,7 +15,8 @@ export type TaskType = (typeof TASK_TYPES)[number] | (string & {})
 
 export type ReviewPolicy = (typeof REVIEW_POLICIES)[number]
 
-export type TaskStage = "backlog" | "implement" | "review"
+/** `question`: the task waits for a person's answer (decision AB-198). */
+export type TaskStage = "backlog" | "implement" | "review" | "question"
 
 export type AcceptanceCriterion = {
   index: number
@@ -42,6 +43,12 @@ export type TaskReply = {
   author: ActorView | null
   labels: Record<string, string>
   verdict: string | null
+}
+
+/** A person's `kind=answer` reply, and the question it answers when that is in sight. */
+export type AnsweredQuestion = {
+  question: TaskReply | null
+  answer: TaskReply
 }
 
 export type TaskThreadInput =
@@ -98,6 +105,14 @@ export type Task = {
   reason: string | null
   latestHandoff: TaskReply | null
   latestReview: TaskReply | null
+  /**
+   * The newest `kind=question` reply when no answer to it is in sight
+   * (decision AB-198). A summary carries only the last reply, so on a board
+   * read this can be null while the task is at `stage=question`.
+   */
+  openQuestion: TaskReply | null
+  /** Every answer in sight, oldest first. */
+  answers: AnsweredQuestion[]
   /**
    * When the run the `run` label names started, from the runner's `started`
    * status reply (§14.4); null before then. Board summaries carry only the
