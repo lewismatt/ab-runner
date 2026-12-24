@@ -258,10 +258,16 @@ Defined in `@ab-runner/protocol/runs/records` and
     stage it was in, unless the agent had already settled it.
   - A `requested` or `queued` run never starts: the label moves to `cancelled`
     and the runner posts `status=cancelled`.
-  - A run that has already ended gets one `status=refused` reply saying so, and
-    nothing else changes. Repeating a request does nothing more.
+  - A run that has already ended but whose harness still holds the task gives
+    the claim back: the runner releases it, clears `wip` and `wip-until`, posts
+    `status=cancelled`, and leaves the label's ended state as it is. A run it
+    never closed also gets its session reply and the label `cancelled`. If the
+    claim was made elsewhere, one `status=refused` reply says when it ends.
+  - Any other run that has already ended gets one `status=refused` reply saying
+    so, and nothing else changes. Repeating a request does nothing more.
   - A request made while the runner is off is handled on its next start, for a
-    run whose label is still live, `requested` or `queued`.
+    run whose label is still live, `requested` or `queued`, and for an ended one
+    that still holds its task.
   - A runner from before this record ignores it. No `cancelled` status and an
     unchanged label mean that the runner is off or too old.
 - **Status replies (`kind=run-status`):** posted by the runner as the run moves

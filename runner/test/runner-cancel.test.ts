@@ -1,5 +1,9 @@
 /** Cancelling a run from the board (ABR-30): an admin's `kind=run-cancel` reply. */
 import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
+import {
+  runStatusLabels,
+  sessionLabels,
+} from "@ab-runner/protocol/runs/records"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
@@ -347,5 +351,124 @@ describe("a cancel asked for while the runner was off", () => {
     await w.runner.recover()
     await w.runner.idle()
     expect(await statuses(w)).toContain("started")
+  })
+})
+
+describe("a claim an ended run left behind (ABR-37)", () => {
+  /** A run that ended with its session recorded, and whose task is still claimed. */
+  const leftHeld = async (options: { claim?: "here" | "elsewhere" } = {}) => {
+    const w = await setup({ mode: "exit", taskLabels: { stage: "implement" } })
+    await requestRun(w)
+    const { team, board } = w.memory
+    const wip = {
+      wip: w.harness,
+      "wip-until": "2026-12-24T00:00:00.000Z",
+    }
+    if (options.claim === "elsewhere")
+      await team.as(w.harness).tasks.claim(w.taskId)
+    else await board.claims.claim(w.taskId, w.harness, 3600)
+    await team
+      .as(w.harness)
+      .label(w.taskId, { set: { run: label(w, "stopped"), ...wip } })
+    await board.reply(w.taskId, "Run started.", runStatusLabels(RUN, "started"))
+    await board.reply(
+      w.taskId,
+      "Run stopped.",
+      sessionLabels({
+        run: RUN,
+        machine: MACHINE,
+        harness: w.harness,
+        status: "stopped",
+        exit: 0,
+        durationSeconds: 1,
+      })
+    )
+    return w
+  }
+
+  /** Ready again at its stage, with the run's own ending kept. */
+  const expectFreed = async (w: World) => {
+    const { message } = await thread(w)
+    expect(message.task?.state).toBe("ready")
+    expect(message.labels).toMatchObject({
+      run: label(w, "stopped"),
+      stage: "implement",
+    })
+    expect(message.labels.wip).toBeUndefined()
+    expect(message.labels["wip-until"]).toBeUndefined()
+    expect(await statuses(w)).toEqual(["started", "cancelled"])
+    expect(replies(await thread(w), "session")).toHaveLength(1)
+  }
+
+  it("is given back when an admin asks, once", async () => {
+    const w = await leftHeld()
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("freed")
+    await expectFreed(w)
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ignored")
+    await expectFreed(w)
+  })
+
+  it("is given back on start when an admin asked while the runner was off", async () => {
+    const w = await leftHeld()
+    await requestCancel(w)
+    await w.runner.recover()
+    await expectFreed(w)
+  })
+
+  it("isn't given back on start for a request already answered", async () => {
+    const w = await leftHeld()
+    await w.runner.cancel(await requestCancel(w))
+    await w.memory.board.claims.claim(w.taskId, w.harness, 3600)
+    await w.runner.recover()
+    expect((await thread(w)).message.task?.state).toBe("claimed")
+    expect(await statuses(w)).toEqual(["started", "cancelled"])
+  })
+
+  it("stays when a harness asks", async () => {
+    const w = await leftHeld()
+    const asked = await requestCancel(w, { as: "claude" })
+    expect(await w.runner.cancel(asked)).toBe("ignored")
+    await w.runner.recover()
+    expect((await thread(w)).message.task?.state).toBe("claimed")
+  })
+
+  it("says once when it ends if another machine made it", async () => {
+    const w = await leftHeld({ claim: "elsewhere" })
+    const until = (await thread(w)).message.task?.claim?.until
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    const t = await thread(w)
+    expect(t.message.task?.state).toBe("claimed")
+    expect(t.message.labels.wip).toBe(w.harness)
+    const refused = replies(t, "run-status").filter(
+      (r) => r.labels.status === "refused"
+    )
+    expect(refused).toHaveLength(1)
+    expect(refused[0].text).toContain(until)
+  })
+
+  it("leaves another agent's claim alone", async () => {
+    const w = await setup({ mode: "exit" })
+    await w.runner.handle(await requestRun(w))
+    await w.runner.idle()
+    await w.memory.team.as("grok").tasks.claim(w.taskId)
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    expect((await thread(w)).message.task?.claim?.actor).toContain("grok")
+  })
+
+  it("closes a run whose label was moved by hand, and frees its task", async () => {
+    const w = await setup({ mode: "exit" })
+    await requestRun(w)
+    const { team, board } = w.memory
+    await board.claims.claim(w.taskId, w.harness, 3600)
+    await team
+      .as(w.harness)
+      .label(w.taskId, { set: { run: label(w, "cancelled"), wip: w.harness } })
+    await board.reply(w.taskId, "Run started.", runStatusLabels(RUN, "started"))
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+    await expectReady(w)
+    expect(
+      replies(await thread(w), "session").map((r) => r.labels.status)
+    ).toEqual(["cancelled"])
   })
 })

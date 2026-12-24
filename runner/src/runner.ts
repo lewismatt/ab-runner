@@ -52,6 +52,7 @@ import { LIVE_RUN_STATES, relabelFromSession, settleStaleRun } from "./stale"
 import type { PrOpen } from "./area"
 import { DEFAULT_REGISTRY_TTL_MS, followBoard, RegistryCache } from "./feed"
 import { AutoReviewer } from "./auto-review"
+import { endedButClaimed, freeLeftClaim, leftUnclosed } from "./left-claim"
 import { DEFAULT_HEARTBEAT_MS, HeartbeatScheduler } from "./heartbeat"
 import { HeldQueue, type PendingRun } from "./held"
 
@@ -437,12 +438,13 @@ export class Runner {
    * the run the task's `run` label names on this machine; anything else is
    * ignored. A run going here is stopped and settles itself: the claim goes
    * back and the task is Ready again at its stage. One that hasn't started
-   * is dropped. A run that already ended gets one reply saying so. Also works
-   * while draining. A failed board call throws, and asking again tries again.
+   * is dropped. A run that already ended gives back a claim it left (ABR-37),
+   * and otherwise gets one reply saying so. Also works while draining. A
+   * failed board call throws, and asking again tries again.
    */
   async cancel(
     message: MessageView
-  ): Promise<"ignored" | "ended" | "cancelled"> {
+  ): Promise<"ignored" | "ended" | "cancelled" | "freed"> {
     const registry = await this.cache.ensure().catch((error) => {
       this.log(`registry read failed: ${String(error)}`)
       return this.cache.current
@@ -487,7 +489,10 @@ export class Runner {
       this.beat(false, false)
       return "cancelled"
     }
-    if (LIVE_RUN_STATES.includes(label.state)) {
+    if (
+      LIVE_RUN_STATES.includes(label.state) ||
+      leftUnclosed(root, label, replies)
+    ) {
       // Nothing here runs it: an earlier runner left it, and startup couldn't settle it.
       await settleStaleRun(board, taskId, label, {
         now: this.options.now,
@@ -497,6 +502,8 @@ export class Runner {
       })
       return "cancelled"
     }
+    const left = await this.freeLeft(root, label, replies)
+    if (left) return left === "freed" ? "freed" : "ended"
     // The answer names the run once, and never after a cancel that worked.
     const answered = replies.some(
       (r) =>
@@ -512,6 +519,70 @@ export class Runner {
       runStatusLabels(run, "refused")
     )
     return "ended"
+  }
+
+  /**
+   * An admin's cancel of a run that has ended frees its task if the run left
+   * its claim behind (ABR-37), and says so. When this machine can't release
+   * the claim, the reply says when it ends instead. `null` when the run's
+   * harness doesn't hold the task, so nothing was left to free.
+   */
+  private async freeLeft(
+    root: MessageView,
+    label: RunLabel,
+    replies: readonly MessageView[]
+  ): Promise<"freed" | "kept" | null> {
+    const { board, machine } = this.options
+    const left = await freeLeftClaim(board, root, label)
+    if (!left) return null
+    const { run, harness } = label
+    if (left.outcome === "freed") {
+      this.log(`freed ${root.id}, still held for ended run ${run}`)
+      await board.reply(
+        root.id,
+        `Freed: run ${run} had ended (${label.state}) but still held the task. An admin asked for it back.`,
+        runStatusLabels(run, "cancelled")
+      )
+      return "freed"
+    }
+    this.log(`can't free ${root.id}: its claim wasn't made here`)
+    const text = `Not freed: ${harness} holds this task with a claim that ${machine} didn't make, so only its holder can release it. It ends at ${left.until}.`
+    if (!replies.some((r) => !r.deleted && r.text === text))
+      await board.reply(root.id, text, runStatusLabels(run, "refused"))
+    return "kept"
+  }
+
+  /**
+   * On start: acts on an admin's cancel made while the runner was off for a
+   * run that had already ended and still holds its task (ABR-37). One that a
+   * runner answered isn't acted on again. False when there was none. Never
+   * throws.
+   */
+  private async freeAsked(
+    task: MessageView,
+    label: RunLabel,
+    registry: RunnerRegistry
+  ): Promise<boolean> {
+    if (!endedButClaimed(task, label) || this.runs.has(label.run)) return false
+    const trust = this.trust(registry)
+    const { machine } = this.options
+    try {
+      const { replies } = await this.options.board.thread(task.id)
+      const last = replies.findLast(
+        (r) =>
+          !r.deleted &&
+          (cancelRequested(r, { machine, trust })?.run === label.run ||
+            (r.labels?.kind === "run-status" &&
+              r.labels.run === label.run &&
+              ["cancelled", "refused"].includes(r.labels.status)))
+      )
+      if (last?.labels.kind !== "run-cancel") return false
+      await this.cancel(last)
+      return true
+    } catch (error) {
+      this.log(`freeing ${task.id} failed: ${String(error)}`)
+      return false
+    }
   }
 
   /**
@@ -865,6 +936,7 @@ export class Runner {
           )
         const label = parseRunLabel(task.labels?.run)
         if (!label || label.machine !== this.options.machine) continue
+        if (await this.freeAsked(task, label, registry)) continue
         const cancels = (reply: MessageView) =>
           cancelRequested(reply, {
             machine: this.options.machine,
