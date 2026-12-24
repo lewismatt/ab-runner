@@ -327,6 +327,11 @@ latest `kind=review` reply, task metadata, acceptance criteria (`ac=<indices>`),
 latest `kind=handoff` reply, up to three of the latest answered questions,
 project agent notes, and CLI commands.
 
+The hand-off commands label the `kind=handoff` reply `head=<sha>`, the full SHA
+of the PR's head as GitHub reports it. A control plane can offer that commit for
+a merge request without waiting for a review to name one. Handoffs from older
+prompts have no `head`, so treat it as optional.
+
 ### Questions for a person
 
 An agent that needs a decision asks it on the task's thread instead of blocking

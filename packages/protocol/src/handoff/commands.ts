@@ -107,6 +107,9 @@ const prUrlLine = (pr: string | null) => {
     : `PR_URL="\${PR_URL:?Set PR_URL to the PR URL}"`
 }
 
+/** The PR's REST path, from `$PR_URL`: gh api only, as gh pr uses GraphQL (AB-143). */
+const prApi = `PR_API=$(printf '%s' "$PR_URL" | sed -E 's#^https://github\\.com/([^/]+/[^/]+)/pull/([0-9]+).*#repos/\\1/pulls/\\2#')`
+
 const cliCheck = `# Latest CLI (D18): at session start and again right before claiming
 [ "$(vercel --version 2>/dev/null | tail -1)" = "$(npm view vercel version)" ] ||
   vercel upgrade 2>/dev/null || npm i -g vercel@latest &&`
@@ -289,9 +292,12 @@ $B reply "$ID" "$PROGRESS" --as "$ME"`,
       title: "Hand off",
       script: `${handoffSetup}
 
-# Hand off. Renew first: replies and labels aren't claim-fenced.
-$B tasks renew "$ID" --lease 1h --as "$ME" &&
-  $B reply "$ID" --file "$HANDOFF_FILE" --label kind=handoff --as "$ME" &&   # --attach screenshots
+# Hand off, once everything is pushed: head is the commit an approval in the app merges (AB-199).
+# Renew first: replies and labels aren't claim-fenced.
+${prApi} &&
+  HEAD_SHA=$(gh api "$PR_API" --jq .head.sha) &&
+  $B tasks renew "$ID" --lease 1h --as "$ME" &&
+  $B reply "$ID" --file "$HANDOFF_FILE" --label kind=handoff --as "$ME" --label "head=$HEAD_SHA" &&   # --attach screenshots
 ${summaryReply}
   $B label "$ID" ${labelArgs} --as "$ME" &&
   $B label "$ID" --unset wip --unset wip-until --as "$ME" &&
@@ -328,7 +334,7 @@ ${cliCheck}
   # Record the head before inspecting the diff and exercising the acceptance criteria.
   HEAD_SHA=$(git rev-parse HEAD) &&
   # GitHub through gh api REST only (AB-143): gh pr uses GraphQL, which some environments refuse.
-  PR_API=$(printf '%s' "$PR_URL" | sed -E 's#^https://github\\.com/([^/]+/[^/]+)/pull/([0-9]+).*#repos/\\1/pulls/\\2#') &&
+  ${prApi} &&
   gh api "$PR_API" -H "Accept: application/vnd.github.diff" &&
   gh api "$PR_API" --jq .head.sha`,
     },
