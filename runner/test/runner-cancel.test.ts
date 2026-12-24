@@ -1,12 +1,12 @@
 /** Cancelling a run from the board (ABR-30): an admin's `kind=run-cancel` reply. */
 import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
 import {
   runStatusLabels,
   sessionLabels,
 } from "@ab-runner/protocol/runs/records"
-import { existsSync } from "node:fs"
-import { join } from "node:path"
-import { describe, expect, it } from "vitest"
 import type { MessageView } from "../src/board"
 import {
   ADMIN,
