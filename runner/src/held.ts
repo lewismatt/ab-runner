@@ -371,6 +371,8 @@ export class HeldQueue {
           )
           continue
         }
+        // Dropped (cancelled, ABR-30) while its label moved.
+        if (this.held.get(run) !== h) continue
         // Others waiting in this area now see this run as in flight.
         snapshot.tasks = snapshot.tasks.map((t) =>
           t.id === taskId

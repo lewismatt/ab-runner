@@ -176,6 +176,62 @@ describe("a request that hasn't started", () => {
     expect(await statuses(w)).toEqual(["queued", "cancelled"])
   })
 
+  it.each(["read", "unreadable"])(
+    "takes no slot when cancelled during its area check (%s)",
+    async (outcome) => {
+      const w = await setup({ mode: "exit" })
+      const openTasks = w.memory.board.openTasks.bind(w.memory.board)
+      const reached = gate()
+      const { open, opened } = gate()
+      w.memory.board.openTasks = async (channel) => {
+        reached.open()
+        await opened
+        if (outcome === "unreadable") throw new Error("board unavailable")
+        return openTasks(channel)
+      }
+      const handling = w.runner.handle(await requestRun(w))
+      await reached.opened
+      expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+      open()
+      expect(await handling).toBe("ignored")
+      expect(w.runner.state()).toMatchObject({ running: [], held: [] })
+      await expectReady(w)
+      expect(await statuses(w)).toEqual(["cancelled"])
+    }
+  )
+
+  it("takes no slot when cancelled as its area frees", async () => {
+    const w = await setup({ mode: "exit", taskLabels: { area: "ui" } })
+    const { task } = await w.memory.team.tasks.create("demo/work", {
+      text: "In flight",
+      labels: { key: "DM-8", area: "ui" },
+    })
+    await w.memory.team.as("codex").tasks.claim(task.id)
+    expect(await w.runner.handle(await requestRun(w))).toBe("held")
+    const labelIf = w.memory.board.labelIf.bind(w.memory.board)
+    const reached = gate()
+    const { open, opened } = gate()
+    let moves = 0
+    w.memory.board.labelIf = async (...args) => {
+      const moved = await labelIf(...args)
+      // The release has moved the label back to `requested`, but not heard yet.
+      if (moves++ === 0) {
+        reached.open()
+        await opened
+      }
+      return moved
+    }
+    await w.memory.team.tasks.cancel(task.id, "called off")
+    const rechecking = w.runner.recheckHeld()
+    await reached.opened
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
+    open()
+    await rechecking
+    expect(w.runner.state()).toMatchObject({ running: [], held: [] })
+    await expectReady(w)
+    expect(await statuses(w)).toEqual(["queued", "cancelled"])
+  })
+
   it("isn't tried again after a failed launch", async () => {
     const w = await setup({ mode: "exit", runner: { launchRetryMs: 30 } })
     const read = w.memory.board.thread.bind(w.memory.board)

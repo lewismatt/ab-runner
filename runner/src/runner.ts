@@ -417,6 +417,11 @@ export class Runner {
             : {}),
         }
         const area = await this.heldQueue.checkArea(item, message.channel)
+        // Cancelled during the check (ABR-30): `cancel` has settled it.
+        if (this.cancelled.has(verdict.request.run)) {
+          this.heldQueue.drop(verdict.request.run)
+          return "ignored"
+        }
         if (area === "held") return "held"
         if (area === "dropped") return "ignored"
         this.heldQueue.markChecked(verdict.request.run)
