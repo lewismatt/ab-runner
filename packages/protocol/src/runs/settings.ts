@@ -7,7 +7,8 @@
  * Each machine is a `kind=machine` thread in the `agent-board/projects`
  * registry channel. Settings writes `machine`, `address`, `slots` and
  * `harnesses`; the machine's runner writes its heartbeat, `seen`, `free` and
- * `runner` (AB-66). The runner also writes `models-<harness>`, and
+ * `runner` (AB-66). The runner also writes `models-<harness>` and `files`
+ * (ABR-28), and
  * Settings writes `default-<harness>` (AB-87).
  */
 import { REVIEW_POLICIES } from "../tasks/choices.ts"
@@ -89,6 +90,12 @@ export type Machine = {
   name: string
   /** The machine's tailnet name, for the live view (AB-66); null until set. */
   address: string | null
+  /**
+   * The runner answers its file, diff and artifact routes at `address` though
+   * its output is `push` (`files=on`, ABR-28). Absent, only a machine whose
+   * output is `tailnet` serves them.
+   */
+  files?: true
   slots: number
   /**
    * Harnesses enabled here. Null when the thread names none (no
@@ -267,12 +274,25 @@ export function parseMachine(
         )
       ),
       address: l.address ?? null,
+      ...(l.files === "on" ? { files: true as const } : {}),
       slots,
       harnesses,
       heartbeat,
       threadId,
     },
   }
+}
+
+/**
+ * Whether a machine's runner answers its file, diff and artifact routes over
+ * the tailnet: with `tailnet` output it always does, and with `push` output
+ * only when its heartbeat says so (ABR-28).
+ */
+export function servesFiles(
+  machine: Pick<Machine, "address" | "endpoint" | "files">
+): boolean {
+  if (!machine.address) return false
+  return machine.files === true || machine.endpoint?.output !== "push"
 }
 
 export type MachineStatus = "online" | "offline" | "never"

@@ -1,7 +1,8 @@
 # The default install: docker compose up -d (see docs/install.md).
 # Copy .env.example to .env first and fill it in. Nothing is published to
 # the network: the runner only calls out, and its health endpoint stays
-# inside the container.
+# inside the container. Serving files to the tailnet needs no port either: the
+# optional `files` service below uses a socket (docs/install.md).
 services:
   ab-runner:
     # AB_RUNNER_IMAGE overrides the whole reference, e.g. a locally built
@@ -55,5 +56,49 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Off unless .env has COMPOSE_PROFILES=files. The host's Tailscale opens this
+  # service's socket, never the runner's: runs can write the runner's volume,
+  # and the host's root would follow a link they left there to any socket on
+  # the host. Here such a link leads nowhere: this container has no network,
+  # none of the host's sockets, and passes requests only to AB_RUNNER_UID.
+  files:
+    profiles: [files]
+    image: ${AB_RUNNER_IMAGE:-ghcr.io/lewismatt/ab-runner:${AB_RUNNER_VERSION:-latest}}
+    restart: unless-stopped
+    user: "0:0"
+    entrypoint:
+      - /usr/bin/tini
+      - --
+      - node
+      - /opt/board/runner/src/files-door.mjs
+    command:
+      - /door/serve/web.sock
+      - /runner/.local/state/ab-runner/web.sock
+      - "${AB_RUNNER_UID:-1001}"
+    working_dir: /
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    # Only to open the runner's socket, which is its user's alone.
+    cap_add:
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Never mount ab-runner-files into the runner, or a host socket here.
+      - ab-runner-files:/door
+      - ab-runner-home:/runner:ro
+    healthcheck:
+      test: curl -fsS --unix-socket /door/serve/web.sock http://localhost/health
+      interval: 30s
+      timeout: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
 volumes:
   ab-runner-home:
+  ab-runner-files:

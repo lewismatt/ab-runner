@@ -238,6 +238,35 @@ describe("the runner's configuration", () => {
       port: 4200,
     })
 
+    // A container's own socket (ABR-28): beside push output, never as root.
+    const unix = (listen: string, more = {}, uid = 1001) =>
+      loadConfig(
+        {
+          ...base,
+          RUNNER_LISTEN: listen,
+          RUNNER_BOARD_ORIGIN: "https://board.example.com",
+          RUNNER_OUTPUT: "push",
+          RUNNER_BLOB_TOKEN: "vercel_blob_rw_test",
+          ...more,
+        },
+        1,
+        uid
+      )
+    expect(unix("unix:/home/agent/web.sock").web?.listen).toEqual({
+      kind: "unix",
+      path: "/home/agent/web.sock",
+    })
+    for (const bad of ["web.sock", "/a/../web.sock", "/a/", "/a b", ""])
+      expect(() => unix(`unix:${bad}`)).toThrow(/absolute socket path/)
+    expect(() => unix(`unix:/${"a".repeat(107)}`)).toThrow(/at most 107 bytes/)
+    expect(() => unix("unix:/a/web.sock", {}, 0)).toThrow(/isn't root/)
+    expect(() =>
+      unix("unix:/a/web.sock", { RUNNER_OUTPUT: "tailnet" })
+    ).toThrow(/RUNNER_OUTPUT=push/)
+    expect(() => unix("unix:/a/web.sock", { RUNNER_BOARD_ORIGIN: "" })).toThrow(
+      /RUNNER_BOARD_ORIGIN/
+    )
+
     // Non-loopback bind, missing origin, or wildcard origin are reported together.
     expect(() =>
       loadConfig({

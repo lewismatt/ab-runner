@@ -41,9 +41,9 @@ from the board.
 | `RUNNER_OUTPUT` | `push` (Docker), `tailnet` (host) | `push` uploads masked snapshots to the transcript store; `tailnet` serves the live view over Tailscale |
 | `RUNNER_BLOB_TOKEN` | required for `push` (Docker default); optional for `tailnet` (host default) | A private Vercel Blob store for transcripts and usage readings; without it, host logs stay local and Sandbox time isn't recorded for Settings |
 | `RUNNER_TRANSCRIPT_DIR` | unset | A folder for transcripts in place of the Blob store, with a local `BOARD_URL` only |
-| `RUNNER_LISTEN` | the systemd socket, if there is one | `off`, or a `127.0.0.1:<port>` for the live-view server |
-| `RUNNER_BOARD_ORIGIN` | (required with the web server on) | The board app's exact HTTPS origin, allowed to read the live view |
-| `RUNNER_CONTROL_LOGIN` | unset (controls off) | The Tailscale login that may send replies, Stop and Cancel from the live view |
+| `RUNNER_LISTEN` | the systemd socket, if there is one | `off`, a `127.0.0.1:<port>` for the live-view server, or `unix:<path>` to serve files, diffs and artifacts from the container beside push output, through the `files` service ([setup](install.md#files-and-diffs-from-the-container)) |
+| `RUNNER_BOARD_ORIGIN` | (required with the web server on) | The board app's exact HTTPS origin, allowed to read the live view and files |
+| `RUNNER_CONTROL_LOGIN` | unset (controls off) | The Tailscale login that may send replies, Stop and Cancel from the live view. Not used with a `unix:` socket, which is read-only |
 | `RUNNER_HEALTH_PORT` | `8080` in the image, unset on a host | A liveness probe on this loopback port |
 
 ## Endpoints

@@ -12,6 +12,7 @@ const cli = fileURLToPath(
 )
 for (const [source, name] of [
   ["src/main.ts", "main"],
+  ["src/files-door.ts", "files-door"],
   [cli, "vb"],
 ]) {
   const outfile = `dist/runner/src/${name}.mjs`

@@ -7,6 +7,7 @@
  */
 import { checkEndpoints } from "./endpoints/check"
 import { spawn } from "node:child_process"
+import { request } from "node:http"
 import { existsSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve, sep } from "node:path"
@@ -15,6 +16,8 @@ import { boardCommand, parseHarnesses } from "./config"
 import { localCli } from "./board/cli"
 import type { Env } from "./exec"
 import { reviewGitHubEnv } from "./github"
+import { parseBoardOrigin } from "./web/auth"
+import { PEER_PYTHON } from "./web/unix-peer"
 
 export type CheckStatus = "ok" | "missing" | "optional"
 
@@ -38,6 +41,8 @@ export type CheckDeps = {
   succeeds?: (command: string, args: string[], env: Env) => Promise<boolean>
   exists?: (path: string) => boolean
   hasDirEntries?: (path: string) => boolean
+  /** Asks the runner's own socket for `/health`; the status, or null when nothing answers. */
+  askSocket?: (path: string) => Promise<number | null>
   /** The runner's own checkout; default the one this file is in. */
   checkout?: string
 }
@@ -139,6 +144,97 @@ function checkSandboxTime(base: Env): CheckResult | null {
     message: warning,
     fix: "Set RUNNER_BLOB_TOKEN to a private Vercel Blob store's read-write token (docs/configuration.md).",
   }
+}
+
+/** `GET /health` on a Unix socket: only the status is read. */
+export function socketHealth(
+  path: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<number | null> {
+  return new Promise((resolve) => {
+    const req = request(
+      { socketPath: path, path: "/health", timeout: timeoutMs },
+      (res) => {
+        res.resume()
+        resolve(res.statusCode ?? null)
+      }
+    )
+    req.on("timeout", () => req.destroy())
+    req.on("error", () => resolve(null))
+    req.end()
+  })
+}
+
+/**
+ * Whether the board app can open runs' files, diffs and artifacts here
+ * (ABR-28). This process isn't Tailscale, so a runner that serves them
+ * answers it 403. The `files` service and the `tailscale serve` mapping to it
+ * are the host's, unseen here.
+ * Null in a run's own check, whose environment has no runner settings to read.
+ */
+async function checkFiles(
+  base: Env,
+  succeeds: NonNullable<CheckDeps["succeeds"]>,
+  askSocket: (path: string) => Promise<number | null>,
+  exists: (path: string) => boolean
+): Promise<CheckResult | null> {
+  if (!base.RUNNER_MACHINE?.trim()) return null
+  const listen = base.RUNNER_LISTEN?.trim() ?? ""
+  const result = (
+    status: CheckStatus,
+    message: string,
+    fix?: string
+  ): CheckResult => ({
+    name: "files",
+    status,
+    required: status === "missing",
+    message,
+    ...(fix ? { fix } : {}),
+  })
+  if (!listen || listen === "off") {
+    if (!listen && exists("/run/ab-runner/runner.sock"))
+      return result(
+        "ok",
+        "Files, diffs and the live view are served on systemd's socket."
+      )
+    return result(
+      "optional",
+      "Files and diffs aren't served from here, so the board app can't open them.",
+      "To turn them on, follow “Files and diffs from the container” in docs/install.md."
+    )
+  }
+  if (!parseBoardOrigin(base.RUNNER_BOARD_ORIGIN ?? ""))
+    return result(
+      "missing",
+      "RUNNER_LISTEN is set without a valid RUNNER_BOARD_ORIGIN, so the runner can't start.",
+      "Set RUNNER_BOARD_ORIGIN to the board app's exact HTTPS origin, such as https://board.example.com."
+    )
+  if (!listen.startsWith("unix:"))
+    return result("ok", `Files and diffs are served on ${listen}.`)
+  if (!(await succeeds(PEER_PYTHON, ["--version"], {})))
+    return result(
+      "missing",
+      `${PEER_PYTHON} is missing, so the runner can't tell Tailscale from a run and refuses everyone.`,
+      portableMode(base) ? imageFix("Python") : "Install python3."
+    )
+  const path = listen.slice("unix:".length)
+  const status = await askSocket(path)
+  if (status === null)
+    return result(
+      "optional",
+      `Files and diffs are set up, but no runner answers on ${path}.`,
+      "Start the runner (`docker compose up -d`), then check again."
+    )
+  if (status !== 403)
+    return result(
+      "missing",
+      `The socket at ${path} answered this check with ${status}; it must refuse everyone but Tailscale.`,
+      "Run the check as the runner's own user, not root. If it is, stop the container and check what made the socket."
+    )
+  return result(
+    "ok",
+    "Files and diffs are served, and refused to this check as they are to runs. On the host, `docker compose ps files` is healthy once the files service reaches them, and `tailscale serve status` must name that service's socket, never this one (docs/install.md)."
+  )
 }
 
 /** Probe environment: strips `RUNNER_*` so runner secrets never reach tool CLIs. */
@@ -742,6 +838,7 @@ export async function checkEnvironment(
       checkCheckout(base, home, deps.checkout ?? RUNNER_CHECKOUT)
     ),
     Promise.resolve(checkSandboxTime(base)),
+    checkFiles(base, succeeds, deps.askSocket ?? socketHealth, exists),
   ])
 
   const flat = results.flat().filter((r): r is CheckResult => r !== null)

@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
@@ -7,6 +8,7 @@ import {
   formatEnvironmentReport,
   harnessesArg,
   sandboxTimeWarning,
+  socketHealth,
 } from "../src/check"
 
 function allOk() {
@@ -461,5 +463,95 @@ describe("portable (container) fix text (ABR-10)", () => {
     const fixes = report.results.map((r) => r.fix ?? "").join("\n")
     expect(fixes).toContain("sudo apt install git")
     expect(fixes).not.toContain("docker compose run")
+  })
+})
+
+describe("whether files are served (ABR-28)", () => {
+  const unset = {
+    HOME: "/home/agent",
+    RUNNER_MACHINE: "linux1",
+    RUNNER_TEAM: "your-team",
+    RUNNER_PORTABLE: "on",
+  }
+  const container = {
+    ...unset,
+    RUNNER_LISTEN: "unix:/home/agent/web.sock",
+    RUNNER_BOARD_ORIGIN: "https://board.example.com",
+  }
+  const files = async (env: Record<string, string>, deps = {}) => {
+    const report = await checkEnvironment(env, {
+      ...okDeps,
+      exists: (path) => path !== "/run/ab-runner/runner.sock",
+      ...deps,
+    })
+    return {
+      ok: report.ok,
+      ...report.results.find((r) => r.name === "files")!,
+    }
+  }
+
+  it("says they aren't, without failing, when nothing is configured", async () => {
+    const off = await files(unset)
+    expect(off).toMatchObject({ ok: true, status: "optional" })
+    expect(off.message).toContain("aren't served")
+    expect(off.fix).toContain("docs/install.md")
+  })
+
+  it("says they are when the running runner refuses the check", async () => {
+    const asked: string[] = []
+    const on = await files(container, {
+      askSocket: async (path: string) => {
+        asked.push(path)
+        return 403
+      },
+    })
+    expect(on).toMatchObject({ ok: true, status: "ok" })
+    expect(on.message).toContain("tailscale serve status")
+    expect(asked).toEqual(["/home/agent/web.sock"])
+  })
+
+  it("says what to fix when it is set up and not working", async () => {
+    const answers = (status: number | null) => ({
+      askSocket: async () => status,
+    })
+    expect(await files(container, answers(null))).toMatchObject({
+      ok: true,
+      status: "optional",
+      message: expect.stringContaining("no runner answers"),
+    })
+    expect(await files(container, answers(200))).toMatchObject({
+      ok: false,
+      status: "missing",
+    })
+    expect(
+      await files({ ...container, RUNNER_BOARD_ORIGIN: "" })
+    ).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("RUNNER_BOARD_ORIGIN"),
+    })
+    expect(
+      await files(container, {
+        succeeds: async (command: string) => command !== "/usr/bin/python3",
+      })
+    ).toMatchObject({ ok: false, message: expect.stringContaining("python3") })
+  })
+
+  it("says nothing in a run, which can't see the runner's settings", async () => {
+    const report = await checkEnvironment(
+      { HOME: "/home/agent", RUNNER_TEAM: "your-team" },
+      okDeps
+    )
+    expect(report.results.map((r) => r.name)).not.toContain("files")
+  })
+
+  it("asks a real socket for its status only", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "check-files-"))
+    const path = join(dir, "web.sock")
+    expect(await socketHealth(path)).toBeNull()
+    const server = createServer((_, res) => res.writeHead(403).end("no"))
+    await new Promise<void>((done) => server.listen(path, done))
+    expect(await socketHealth(path)).toBe(403)
+    await new Promise((done) => server.close(done))
+    rmSync(dir, { recursive: true, force: true })
   })
 })

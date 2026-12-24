@@ -161,7 +161,7 @@ const UNEDITABLE = new Set([
  */
 export const FEED_WAIT_S = 300
 
-const HEARTBEAT_KEYS = new Set(["seen", "free", "runner", "endpoint"])
+const HEARTBEAT_KEYS = new Set(["seen", "free", "runner", "endpoint", "files"])
 const isHeartbeatKey = (key: string) =>
   HEARTBEAT_KEYS.has(key) ||
   key.startsWith("free.") ||
@@ -171,7 +171,8 @@ const isHeartbeatKey = (key: string) =>
 function isHeartbeatChange(event: BoardEventView, ownProfile: string): boolean {
   if (event.type !== "labels.changed") return false
   if (event.message?.labels?.kind !== "machine") return false
-  if (event.payload.unset.length > 0) return false
+  // The one label a heartbeat takes off (ABR-28).
+  if (event.payload.unset.some((key) => key !== "files")) return false
   const keys = Object.keys(event.payload.set)
   if (keys.length === 0) return true
   const profile = authorOf({ by: event.payload.by }).profile
@@ -435,6 +436,8 @@ export class RunnerBoard {
       runner: string
       endpoints?: import("@ab-runner/protocol/runs/endpoints").Endpoint[]
       models?: Record<string, string>
+      /** Whether files are served beside push output (ABR-28); unset leaves the label alone. */
+      files?: boolean
     }
   ): Promise<boolean> {
     try {
@@ -447,7 +450,9 @@ export class RunnerBoard {
           ...(beat.endpoints?.length
             ? { endpoint: declarationsText(beat.endpoints) }
             : {}),
+          ...(beat.files ? { files: "on" } : {}),
         },
+        ...(beat.files === false ? { unset: ["files"] } : {}),
         if: { kind: "machine", machine },
       })
       return true

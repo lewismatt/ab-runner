@@ -219,6 +219,7 @@ const runner: Runner = new Runner({
   discoverEndpoint,
   endpoint: config.endpoint,
   endpoints: config.endpoints,
+  servesFiles: Boolean(config.web) && config.endpoint.output === "push",
   reservePaid: async (harness, environment) => {
     const endpoint = findEndpoint({ endpoints: config.endpoints }, environment)
     if (!endpoint) return false
@@ -314,6 +315,8 @@ if (config.web) {
     logDir: config.logDir,
     reposDir: config.reposDir,
     boardOrigin: config.web.boardOrigin,
+    // Files, diffs and artifacts only: a push machine takes no controls (ABR-28).
+    readOnly: config.web.listen.kind === "unix",
     state: () => runner.state(),
     controlLogin: process.env.RUNNER_CONTROL_LOGIN?.trim().toLowerCase(),
     control: (id, input) => runner.control(id, input),
@@ -323,7 +326,9 @@ if (config.web) {
   const where =
     config.web.listen.kind === "systemd"
       ? `systemd socket (fd ${config.web.listen.fd})`
-      : `127.0.0.1:${web.port}`
+      : config.web.listen.kind === "unix"
+        ? `${config.web.listen.path} (read-only)`
+        : `127.0.0.1:${web.port}`
   console.log(`web server listening on ${where} for ${config.web.boardOrigin}`)
 }
 

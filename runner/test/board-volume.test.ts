@@ -70,68 +70,76 @@ function countBoardCalls(board: RunnerBoard) {
 }
 
 describe("board API volume and registry caching (ABR-16)", () => {
-  it("reuses the cached registry while the live feed is up, ignoring own heartbeats and replies, and invalidates on root changes or TTL", async () => {
-    const clock = { ms: Date.parse("2026-12-21T12:00:00.000Z") }
-    const w = await setup({
-      mode: "exit",
-      slots: 2,
-      runner: {
-        now: () => new Date(clock.ms),
-        heartbeatMs: 60_000,
-        registryTtlMs: 15 * 60_000,
-      },
-    })
-    const { team, board } = w.memory
-    const machineRoot = (await board.registryRoots()).find(
-      (r) => r.labels.kind === "machine"
-    )!
-    const spy = vi.spyOn(board, "registryRoots")
+  // With and without `files` in the heartbeat (ABR-28).
+  const itEither = it.each([false, true])
+  itEither(
+    "reuses the cached registry while the live feed is up, ignoring own heartbeats and replies, and invalidates on root changes or TTL (serves files: %s)",
+    async (servesFiles) => {
+      const clock = { ms: Date.parse("2026-12-21T12:00:00.000Z") }
+      const w = await setup({
+        mode: "exit",
+        slots: 2,
+        runner: {
+          now: () => new Date(clock.ms),
+          heartbeatMs: 60_000,
+          registryTtlMs: 15 * 60_000,
+          servesFiles,
+        },
+      })
+      const { team, board } = w.memory
+      const machineRoot = (await board.registryRoots()).find(
+        (r) => r.labels.kind === "machine"
+      )!
+      const spy = vi.spyOn(board, "registryRoots")
 
-    const loop = w.runner.start()
-    try {
-      // Wait for startup heartbeat and live feed.
-      await until(async () =>
-        Boolean((await team.thread(machineRoot.id)).message.labels.seen)
-      )
-      await new Promise((r) => setTimeout(r, 80))
-      expect(spy).toHaveBeenCalledTimes(1)
+      const loop = w.runner.start()
+      try {
+        // Wait for startup heartbeat and live feed.
+        await until(async () =>
+          Boolean((await team.thread(machineRoot.id)).message.labels.seen)
+        )
+        await new Promise((r) => setTimeout(r, 80))
+        expect(spy).toHaveBeenCalledTimes(1)
 
-      // A periodic heartbeat (within TTL) and a non-root reply in the registry
-      // channel do NOT trigger another registryRoots() read.
-      clock.ms += 5 * 60_000
-      w.runner.beat(true)
-      await until(
-        async () =>
-          (await team.thread(machineRoot.id)).message.labels.seen ===
-          "2026-12-21T12:05:00.000Z"
-      )
-      await team.reply(machineRoot.id, { text: "Change note (reply)" })
-      await new Promise((r) => setTimeout(r, 80))
+        // A periodic heartbeat (within TTL) and a non-root reply in the registry
+        // channel do NOT trigger another registryRoots() read.
+        clock.ms += 5 * 60_000
+        w.runner.beat(true)
+        await until(
+          async () =>
+            (await team.thread(machineRoot.id)).message.labels.seen ===
+            "2026-12-21T12:05:00.000Z"
+        )
+        await team.reply(machineRoot.id, { text: "Change note (reply)" })
+        await new Promise((r) => setTimeout(r, 80))
 
-      // An implement run arrives via the live feed: cache hit (0 registryRoots calls).
-      await requestRun(w, "r_1111111111")
-      await until(async () => replies(await thread(w), "session").length === 1)
-      await w.runner.idle()
-      expect(spy).toHaveBeenCalledTimes(1)
+        // An implement run arrives via the live feed: cache hit (0 registryRoots calls).
+        await requestRun(w, "r_1111111111")
+        await until(
+          async () => replies(await thread(w), "session").length === 1
+        )
+        await w.runner.idle()
+        expect(spy).toHaveBeenCalledTimes(1)
 
-      // An admin changes machine slots on the registry root: the live feed
-      // invalidates the cache immediately, so the next beat picks up slots=4.
-      await team.label(machineRoot.id, { set: { slots: "4" } })
-      await new Promise((r) => setTimeout(r, 80))
-      clock.ms += 5 * 60_000
-      w.runner.beat(true)
-      await until(async () => w.runner.state().slots === 4)
-      expect(spy).toHaveBeenCalledTimes(2)
+        // An admin changes machine slots on the registry root: the live feed
+        // invalidates the cache immediately, so the next beat picks up slots=4.
+        await team.label(machineRoot.id, { set: { slots: "4" } })
+        await new Promise((r) => setTimeout(r, 80))
+        clock.ms += 5 * 60_000
+        w.runner.beat(true)
+        await until(async () => w.runner.state().slots === 4)
+        expect(spy).toHaveBeenCalledTimes(2)
 
-      // Once the safety TTL elapses with no events, the next periodic beat refreshes.
-      clock.ms += 16 * 60_000
-      w.runner.beat(true)
-      await until(async () => spy.mock.calls.length === 3)
-    } finally {
-      await w.runner.stop()
-      await loop
+        // Once the safety TTL elapses with no events, the next periodic beat refreshes.
+        clock.ms += 16 * 60_000
+        w.runner.beat(true)
+        await until(async () => spy.mock.calls.length === 3)
+      } finally {
+        await w.runner.stop()
+        await loop
+      }
     }
-  })
+  )
 
   it("deduplicates concurrent refresh() calls into a single registryRoots() read", async () => {
     const w = await setup({ mode: "exit", slots: 2 })
