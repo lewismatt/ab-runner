@@ -37,6 +37,9 @@ jobs:
       # are the operator's, so --check is only read for tool presence.
       - name: Build the runner image
         run: docker build -f runner/Dockerfile -t ab-runner:ci .
+      # A run must not lead the host's root to another socket (ABR-28).
+      - name: Try the files service against a hostile run
+        run: sudo AB_RUNNER_IMAGE=ab-runner:ci runner/scripts/files-door-test.sh
       - name: Smoke the runner image
         run: |
           version=$(node -p 'require("./runner/package.json").version')

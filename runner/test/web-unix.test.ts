@@ -6,9 +6,10 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { request } from "node:http"
+import { createServer as createHttpServer, request } from "node:http"
 import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -19,6 +20,7 @@ import {
   startRunnerServer,
   type RunnerServerOptions,
 } from "../src/web/server"
+import { openFilesDoor } from "../src/web/files-door"
 import { listenUnix } from "../src/web/unix-peer"
 
 const BOARD_ORIGIN = "https://board.example.com"
@@ -74,12 +76,13 @@ function ask(
     method?: string
     headers?: Record<string, string>
     body?: string
+    socket?: string
   } = {}
 ): Promise<{ status: number; body: string }> {
   return new Promise((done, reject) => {
     const req = request(
       {
-        socketPath: path,
+        socketPath: init.socket ?? path,
         path: route,
         method: init.method ?? "GET",
         headers: init.headers,
@@ -178,9 +181,23 @@ describe("the runner's own socket, for a container's host (ABR-28)", () => {
       resolve(import.meta.dirname, "../../compose.yaml"),
       "utf8"
     )
-    expect(compose).not.toMatch(/^\s*(ports|network_mode|privileged):/m)
-    expect(compose).toMatch(/no-new-privileges:true/)
-    expect(compose).toMatch(/cap_drop:\s+- ALL/)
+    expect(compose).not.toMatch(/^\s*(ports|privileged):/m)
+    const [runner, files] = compose
+      .slice(0, compose.indexOf("\nvolumes:"))
+      .split("\n  files:\n")
+    for (const service of [runner, files]) {
+      expect(service).toMatch(/no-new-privileges:true/)
+      expect(service).toMatch(/cap_drop:\s+- ALL/)
+    }
+    // Tailscale's socket is where no run can put a link, and its service is
+    // opt-in and can reach nothing but the runner's volume.
+    expect(runner).not.toMatch(/network_mode|cap_add|- ab-runner-files:/)
+    expect(files).toMatch(/profiles: \[files\]/)
+    expect(files).toMatch(/network_mode: none/)
+    expect(files!.match(/^ {6}- [\w./-]+:\/.*$/gm)).toEqual([
+      "      - ab-runner-files:/door",
+      "      - ab-runner-home:/runner:ro",
+    ])
   })
 
   it("is read-only: no reply, Stop or Cancel, even from the owner", async () => {
@@ -242,5 +259,88 @@ describe("the runner's own socket, for a container's host (ABR-28)", () => {
     tell(0)
     await answer
     expect(bytes).toBeGreaterThan(0)
+  })
+})
+
+// The rest of it needs containers: `scripts/files-door-test.sh`, which CI runs.
+describe("the door the host's Tailscale opens (ABR-28)", () => {
+  /** A listener that keeps what it was sent, and answers `name`. */
+  async function listener(name: string, at: string) {
+    const got = { connections: 0, bytes: 0 }
+    const server = createHttpServer((req, res) => {
+      req.resume()
+      req.on("end", () => res.end(`${name} ${req.method} ${req.url}`))
+    })
+    server.on("connection", (socket) => {
+      got.connections += 1
+      socket.on("data", (data: Buffer) => (got.bytes += data.length))
+    })
+    await new Promise<void>((done) => server.listen(at, done))
+    closers.push(() => server.close())
+    return got
+  }
+
+  async function openDoor(runnerUid: number, caller: number | null = 0) {
+    mkdirSync(join(dir, "state"), { recursive: true })
+    const door = join(dir, "door", "web.sock")
+    const open = await openFilesDoor({
+      door,
+      runner: path,
+      runnerUid,
+      callerUid: async () => caller,
+    })
+    closers.push(() => open.close())
+    return door
+  }
+
+  it("takes requests to the runner and answers back, whatever their size", async () => {
+    const socket = await openDoor(uid)
+    const got = await listener("runner", path)
+    expect(await ask("/health", { socket })).toEqual({
+      status: 200,
+      body: "runner GET /health",
+    })
+    const body = "x".repeat(300_000)
+    const res = await ask("/runs", { socket, method: "POST", body })
+    expect(res.body).toBe("runner POST /runs")
+    expect(got.bytes).toBeGreaterThan(body.length)
+  })
+
+  it("passes Tailscale's headers on, so the runner still refuses Funnel", async () => {
+    const socket = await openDoor(uid)
+    await serveFrom(() => 0)
+    const status = async (headers: Record<string, string>) =>
+      (await ask("/health", { socket, headers })).status
+    expect(await status({ origin: BOARD_ORIGIN })).toBe(200)
+    expect(
+      await status({ origin: BOARD_ORIGIN, "tailscale-funnel-request": "?1" })
+    ).toBe(403)
+  })
+
+  it("sends nothing to another listener a run linked the socket to", async () => {
+    // The listener here is this process's; the runner is said to be another user.
+    const socket = await openDoor(uid + 1)
+    const other = join(dir, "docker.sock")
+    const got = await listener("host-secret", other)
+    symlinkSync(other, path)
+    await expect(ask("/health", { socket })).rejects.toThrow()
+    expect(got).toEqual({ connections: 1, bytes: 0 })
+  })
+
+  it("closes when the runner is gone, and answers again once it's back", async () => {
+    const socket = await openDoor(uid)
+    await expect(ask("/health", { socket })).rejects.toThrow()
+    await listener("runner", path)
+    expect((await ask("/health", { socket })).status).toBe(200)
+  })
+
+  it("opens for root only", async () => {
+    mkdirSync(join(dir, "state"))
+    const got = await listener("runner", path)
+    for (const caller of [1001, null]) {
+      const socket = await openDoor(uid, caller)
+      await expect(ask("/health", { socket })).rejects.toThrow()
+    }
+    expect(got.connections).toBe(0)
   })
 })

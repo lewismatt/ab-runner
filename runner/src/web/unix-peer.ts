@@ -1,11 +1,12 @@
 /**
- * Who opened a connection to the runner's own Unix socket (ABR-28).
+ * Who is at the other end of a Unix socket connection (ABR-28).
  *
  * In the container install the runner makes the socket itself, in its home
- * volume, and the host's `tailscaled` opens it by the volume's path on the
- * host. The socket's owner is then the runner's user, which every run shares,
+ * volume, and the root `files` service brings Tailscale's requests to it
+ * (`files-door.ts`). The socket's owner is then the runner's user, which every run shares,
  * so file permissions alone can't keep a run out. The kernel can: it records
- * the user of the process that called `connect()` (`SO_PEERCRED`), and nothing
+ * the user of the process that called `connect()` (`SO_PEERCRED`; to that
+ * process, the user that called `listen()`), and nothing
  * in a run can be root (no capabilities, no-new-privileges; root in a user
  * namespace of its own is still reported as the user that made it).
  *
@@ -25,7 +26,7 @@ const PEER_SCRIPT = `import socket, struct
 s = socket.socket(fileno=3)
 print(struct.unpack("iII", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1])`
 
-/** The uid that opened this Unix socket connection, or null when it can't be told. */
+/** The uid at the other end of this Unix socket connection, or null when it can't be told. */
 export function unixPeerUid(
   socket: Socket,
   timeoutMs = 5000

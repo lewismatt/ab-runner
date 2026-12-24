@@ -370,12 +370,14 @@ When enabled (via systemd socket activation on `/run/ab-runner/runner.sock`,
 `RUNNER_LISTEN=127.0.0.1:<port>` or `RUNNER_LISTEN=unix:<path>`), the runner
 serves HTTP behind `tailscale serve`. With `unix:<path>`, the container
 install's own socket, output stays `push`, the heartbeat carries `files=on`,
-and the server is read-only (every `POST` gets `405`). Every request must first
+and the server is read-only (every `POST` gets `405`). Runs can write where
+that socket is, so `tailscale serve` never opens it: `compose.yaml`'s `files`
+service listens where only root can, and passes each connection on unchanged
+once the kernel says the runner's user is listening. Every request must first
 pass the proxy and tailnet gates (`authorizeTailnet`: arrived from `tailscaled`
 / UID 0, which on a `unix:<path>` socket is the kernel's record of who
-connected, and never over public
-Tailscale Funnel — `Tailscale-Funnel-Request` is rejected with `403`). Beyond
-those two gates, origin and auth rules differ by request type:
+connected (the root `files` service), and never over public Tailscale Funnel —
+`Tailscale-Funnel-Request` is rejected with `403`). Beyond those two gates, origin and auth rules differ by request type:
 
 - **Direct read-only tailnet requests (no `Origin` header):** `GET` and `HEAD`
   requests without an `Origin` header (such as direct browser navigation, HTML

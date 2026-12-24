@@ -168,7 +168,8 @@ export function socketHealth(
 /**
  * Whether the board app can open runs' files, diffs and artifacts here
  * (ABR-28). This process isn't Tailscale, so a runner that serves them
- * answers it 403. The `tailscale serve` mapping is the host's, unseen here.
+ * answers it 403. The `files` service and the `tailscale serve` mapping to it
+ * are the host's, unseen here.
  * Null in a run's own check, whose environment has no runner settings to read.
  */
 async function checkFiles(
@@ -232,7 +233,7 @@ async function checkFiles(
     )
   return result(
     "ok",
-    "Files and diffs are served, and refused to this check as they are to runs. `tailscale serve status` on the host shows whether Tailscale points here (docs/install.md)."
+    "Files and diffs are served, and refused to this check as they are to runs. On the host, `docker compose ps files` is healthy once the files service reaches them, and `tailscale serve status` must name that service's socket, never this one (docs/install.md)."
   )
 }
 

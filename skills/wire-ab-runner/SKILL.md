@@ -294,15 +294,19 @@ curl -fsS https://linux1.your-tailnet.ts.net:8443/health
 ### Serve files from the container (optional)
 
 In Docker the runner can answer for files, diffs and artifacts, read-only, while
-output stays `push`. Set `RUNNER_LISTEN=unix:/home/agent/.local/state/ab-runner/web.sock`
-and `RUNNER_BOARD_ORIGIN` in `.env`, recreate the container, and map a Tailscale
-port to the socket's path on the host, as
+output stays `push`. Set `COMPOSE_PROFILES=files`,
+`RUNNER_LISTEN=unix:/home/agent/.local/state/ab-runner/web.sock` and
+`RUNNER_BOARD_ORIGIN` in `.env`, recreate the containers, and map a Tailscale
+port to the `files` service's socket on the host, as
 [docs/install.md](../../docs/install.md#files-and-diffs-from-the-container) shows.
 Then set the machine's `address` as above. The `--check` line `files` says
-whether the runner is serving them, and the machine thread gets `files=on`.
+whether the runner is serving them, `docker compose ps files` whether the
+service reaches it, and the machine thread gets `files=on`.
 
-Never publish a port for this, mount the volume into a container that runs as
-root, or run the runner as root: the socket answers whoever is root.
+Never map Tailscale to a path in `ab-runner-home`: runs can write there, and
+the host's root would follow a link they left to any socket on the host. Never
+publish a port for this, mount either volume or a host socket into another
+container, or run the runner as root.
 
 It answers JSON with `"ok":true` and your `RUNNER_MACHINE` as `machine`. If it
 does not, see the live-view rows in step 6.
