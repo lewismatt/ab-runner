@@ -267,7 +267,12 @@ Defined in `@ab-runner/protocol/runs/records` and
 - **Status replies (`kind=run-status`):** posted by the runner as the run moves
   through its lifecycle (`runStatusLabels(run, status, behind?)`). Valid
   `status` values: `queued` (adds `behind=<key-or-id>`), `started`, `waiting`,
-  `usage-limit`, `resumed`, `stopped`, `cancelled`, `refused`.
+  `usage-limit`, `resumed`, `stopped`, `cancelled`, `refused`. `resumed` means
+  that a person replied, or that the runner told an agent that stopped early to
+  carry on; the text says which. A task run that is still unfinished after two
+  such messages, or that reaches its usage limit, is stopped and its claim
+  released at once, so its `run` label reads `waiting` or `limited` only from an
+  older runner. Chats still use both.
 - **Session reply (`kind=session`):** posted by the runner when the run ends
   (`sessionLabels(record)`). Carries `kind=session`, `run`, `machine`,
   `harness`, `status` (`finished`, `failed`, `stopped`, `cancelled`), `exit`
@@ -569,7 +574,10 @@ sessions/<threadId>/<run>.jsonl.gz
   claim held by another live run is rejected with `claim_lost` and never
   stolen), posts `run-status=stopped` and `kind=session`, and moves `run` to
   `stopped`. If an admin asked to cancel that run while the runner was off, the
-  status, session and label say `cancelled` instead. If no claim token is
+  status, session and label say `cancelled` instead. A run whose label already
+  reads as ended, with a `started` status but no `kind=session` reply, is
+  settled the same way if its harness still holds the claim, and keeps its
+  label. If no claim token is
   available, the run is still settled and the
   session reply notes that the task stays claimed until its lease expires.
 - During startup recovery, a runner with a Sandbox host also lists Sandboxes

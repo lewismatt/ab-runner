@@ -6,7 +6,7 @@ import { policyText } from "@ab-runner/protocol/runs/policy"
 import { reviewRefusal } from "@ab-runner/protocol/runs/request"
 import { startChat } from "./helpers/chat"
 import { parseSessionEvent } from "@ab-runner/protocol/runs/session-events"
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import { authorOf } from "../src/board"
@@ -15,6 +15,7 @@ import {
   MACHINE,
   TEAM,
   RUN,
+  type World,
   registerRunnerCleanup,
   replies,
   requestRun,
@@ -27,6 +28,13 @@ const DEFAULT_ORCHESTRATOR = defaultOrchestrator(TEAM, MACHINE)
 
 registerRunnerCleanup()
 
+/** What the harness was told, a turn at a time. */
+const prompts = (w: World): string[] =>
+  readFileSync(join(w.dir, "prompt.json.all"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+
 describe("follow-up turns (AB-70)", () => {
   it.each(["claude", "codex"] as const)(
     "queues one reply during a busy %s turn",
@@ -38,41 +46,27 @@ describe("follow-up turns (AB-70)", () => {
       expect(w.runner.control(RUN, reply)).toBe(true)
       expect(w.runner.control(RUN, reply)).toBe(false)
       writeFileSync(join(w.dir, "gate"), "")
-      await until(async () =>
-        replies(await thread(w), "run-status").some(
-          (r) => r.labels.status === "waiting"
-        )
-      )
-      expect(readFileSync(join(w.dir, "prompt.json"), "utf8")).toContain(
-        reply.text
-      )
-      w.runner.control(RUN, { action: "cancel" })
       await w.runner.idle()
+      // The person's reply goes first, and the runner's own words after it.
+      const said = prompts(w)
+      expect(said).toHaveLength(4)
+      expect(said[1]).toBe(reply.text)
+      expect(said[2]).toContain("Carry on from where you stopped")
     }
   )
 
   it.each(["claude", "codex"] as const)(
-    "delivers a second turn to %s and cancels",
+    "tells %s to carry on twice in the same session, then frees the task (ABR-34)",
     async (harness) => {
       const w = await setup({ mode: "replay", harness })
       await w.runner.handle(await requestRun(w))
-      await until(async () =>
-        replies(await thread(w), "run-status").some(
-          (r) => r.labels.status === "waiting"
-        )
-      )
-      expect(
-        w.runner.control(RUN, { action: "reply", text: "Continue please" })
-      ).toBe(true)
-      await until(
-        async () =>
-          replies(await thread(w), "run-status").filter(
-            (r) => r.labels.status === "waiting"
-          ).length === 2
-      )
-      expect(readFileSync(join(w.dir, "prompt.json"), "utf8")).toContain(
-        "Continue please"
-      )
+      await w.runner.idle()
+      const [brief, first, last, ...more] = prompts(w)
+      expect(more).toEqual([])
+      expect(brief).toContain(`You are \`${harness}\``)
+      expect(first).toContain("Carry on from where you stopped")
+      expect(first).not.toContain("last reminder")
+      expect(last).toContain("last reminder")
       const args = JSON.parse(
         readFileSync(join(w.dir, "prompt.json.args"), "utf8")
       )
@@ -90,33 +84,87 @@ describe("follow-up turns (AB-70)", () => {
           "01a27b2d-edb8-7771-936d-024bfbd8c7a9",
           "-",
         ])
-      expect(w.runner.control(RUN, { action: "cancel" })).toBe(true)
-      await w.runner.idle()
       const t = await thread(w)
       expect(t.message.task?.state).toBe("ready")
-      expect(t.message.labels.run).toBe(
-        `cancelled:${MACHINE}/${harness}:${RUN}`
-      )
-      expect(replies(t, "run-status").map((r) => r.labels.status)).toEqual([
+      expect(t.message.labels.wip).toBeUndefined()
+      expect(t.message.labels["wip-until"]).toBeUndefined()
+      expect(t.message.labels.run).toBe(`stopped:${MACHINE}/${harness}:${RUN}`)
+      const statuses = replies(t, "run-status")
+      expect(statuses.map((r) => r.labels.status)).toEqual([
         "started",
-        "waiting",
         "resumed",
-        "waiting",
-        "cancelled",
+        "resumed",
+        "stopped",
       ])
+      expect(statuses[1].text).toContain("carry on (1 of 2)")
+      const [session] = replies(t, "session")
+      expect(session.labels.status).toBe("stopped")
+      expect(session.text).toContain("told it 2 times to carry on")
+      expect(session.text).toContain("the runner released the task")
     }
   )
+
+  it.each(["handoff", "question"] as const)(
+    "ends as finished when the agent settles with a %s after being told to carry on",
+    async (kind) => {
+      const w = await setup({ mode: "replay", harness: "codex" })
+      const { board, team } = w.memory
+      const reply = board.reply.bind(board)
+      // The agent's work in its second turn: it posts and lets go of the task.
+      board.reply = async (id, text, labels) => {
+        if (labels.status === "resumed") {
+          await team
+            .as("codex")
+            .reply(id, { text: "Settled", labels: { kind } })
+          await board.claims.release(id, "codex")
+        }
+        return reply(id, text, labels)
+      }
+      await w.runner.handle(await requestRun(w))
+      await w.runner.idle()
+      expect(prompts(w)).toHaveLength(2)
+      const t = await thread(w)
+      expect(t.message.labels.run).toBe(`finished:${MACHINE}/codex:${RUN}`)
+      expect(replies(t, "session")[0].text).not.toContain("without a handoff")
+    }
+  )
+
+  it("stops at once when the agent let go of the task without finishing it", async () => {
+    const w = await setup({ mode: "gate", harness: "codex" })
+    await w.runner.handle(await requestRun(w))
+    await until(async () => replies(await thread(w), "run-status").length > 0)
+    await w.memory.board.claims.release(w.taskId, "codex")
+    writeFileSync(join(w.dir, "gate"), "")
+    await w.runner.idle()
+    expect(prompts(w)).toHaveLength(1)
+    const [session] = replies(await thread(w), "session")
+    expect(session.text).toContain("no longer holds the task")
+    expect(session.text).not.toContain("released the task")
+  })
+
+  it("carries on when the board can't renew the claim just then", async () => {
+    const w = await setup({ mode: "replay", harness: "codex" })
+    const { claims } = w.memory.board
+    claims.renew = async () => {
+      throw new Error("board unavailable")
+    }
+    await w.runner.handle(await requestRun(w))
+    await w.runner.idle()
+    expect(prompts(w)).toHaveLength(3)
+    expect((await thread(w)).message.task?.state).toBe("ready")
+  })
 })
 
 describe("a Codex run (AB-65)", () => {
-  it("keeps the claim on manual Stop after codex exits", async () => {
-    const w = await setup({ mode: "replay", harness: "codex" })
+  it("keeps the claim on manual Stop", async () => {
+    const w = await setup({ mode: "gate", harness: "codex" })
     expect(await w.runner.handle(await requestRun(w))).toBe("queued")
-    await until(async () =>
-      replies(await thread(w), "run-status").some(
-        (r) => r.labels.status === "waiting"
+    await until(async () => {
+      const log = join(w.dir, "logs", `${RUN}.jsonl`)
+      return (
+        existsSync(log) && readFileSync(log, "utf8").includes("Fixed `add`")
       )
-    )
+    })
     expect(w.runner.control(RUN, { action: "stop" })).toBe(true)
     await w.runner.idle()
     const t = await thread(w)
@@ -206,22 +254,17 @@ describe("a Codex run (AB-65)", () => {
     )
     w.env.FAKE_STREAM = stream
     await w.runner.handle(await requestRun(w))
-    await until(async () =>
-      replies(await thread(w), "run-status").some(
-        (r) => r.labels.status === "usage-limit"
-      )
-    )
-    expect((await thread(w)).message.labels.run).toBe(
-      `limited:${MACHINE}/codex:${RUN}`
-    )
-    w.runner.control(RUN, { action: "cancel" })
     await w.runner.idle()
     const t = await thread(w)
     expect(replies(t, "run-status").map((r) => r.labels.status)).toEqual([
       "started",
       "usage-limit",
-      "cancelled",
+      "stopped",
     ])
+    // Freed at once: usage can take hours to come back (ABR-34).
+    expect(t.message.task?.state).toBe("ready")
+    expect(t.message.labels.run).toBe(`stopped:${MACHINE}/codex:${RUN}`)
+    expect(prompts(w)).toHaveLength(1)
     const [session] = replies(t, "session")
     expect(session.text).toContain("usage limit")
   })

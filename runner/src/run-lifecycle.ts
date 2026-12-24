@@ -108,8 +108,9 @@ export async function findInFlightBlocker(params: {
 
 /**
  * Has the agent settled the task itself: completed, failed or blocked it,
- * or handed off (a `kind=handoff` or `kind=review` reply as the harness)
- * and let it go? A cancel isn't the agent's: only an owner or admin cancels.
+ * or handed off or asked a person (a `kind=handoff`, `kind=review` or
+ * `kind=question` reply as the harness) and let it go? A cancel isn't the
+ * agent's: only an owner or admin cancels.
  */
 export async function readTaskSettlement(params: {
   board: RunnerBoard
@@ -123,7 +124,7 @@ export async function readTaskSettlement(params: {
   const since = new Date(startedAt).toISOString()
   const handedOff = replies.some(
     (r: MessageView) =>
-      (r.labels?.kind === "handoff" || r.labels?.kind === "review") &&
+      ["handoff", "review", "question"].includes(r.labels?.kind ?? "") &&
       sameName(authorOf(r).profile, harness) &&
       r.createdAt >= since
   )

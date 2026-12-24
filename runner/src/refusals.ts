@@ -257,6 +257,23 @@ export async function validateRunPreflight(params: {
   return { ok: true, task, instructions, scratch }
 }
 
+/**
+ * What the runner tells an agent whose turn ended with the task unsettled
+ * (ABR-34), in the same session, so it still has its brief.
+ */
+export function carryOnText(last: boolean): string {
+  return [
+    "Your turn ended, but this task isn't finished: you still hold it, and there is no handoff, review verdict or question from you on its thread. Nobody is here to reply to you.",
+    "Carry on from where you stopped, and finish the way your first message says: hand off, publish your verdict, or ask a person on the thread, then settle the claim.",
+    "Wait in the foreground for anything still running, such as checks or CI. If a tool or a sign-in fails and you can't finish without it, say on the thread what failed and release the task.",
+    last
+      ? "This is the last reminder: if your turn ends again with the task unfinished, the run stops and the task goes back to the queue."
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+}
+
 /** Builds the closing `kind=session` reply text. */
 export function formatSessionWords(params: {
   runId: string

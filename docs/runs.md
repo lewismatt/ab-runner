@@ -42,9 +42,26 @@
    the tools aren't available instead, and so does the run's started status.
 6. It starts the CLI and streams its output to the run's log and, over the
    tailnet, to the board's live view.
-7. When the agent hands off, or stops, the runner records the session on the
+7. If the agent ends its turn with the task unfinished, the runner tells it to
+   carry on (see "When an agent stops early").
+8. When the agent hands off, or stops, the runner records the session on the
    thread, uploads the transcript, and cleans up (sweeping only the finished
    task's worktree ledger entry; startup and hourly sweeps check the rest).
+
+## When an agent stops early
+
+An agent can end its turn with no handoff, no verdict and no question. Nobody
+may be there to reply, so the runner tells it to carry on, in the same session,
+and says so on the thread. If the task is still unfinished after two such
+messages, the runner stops the run and frees the task at once. A reply someone
+sends from the live view goes first and starts the count over.
+
+A run whose subscription reaches its usage limit is stopped and its task freed
+at once too, because usage can take hours to come back. A chat holds no task, so
+it waits for a reply in both cases, up to `RUNNER_IDLE_MINUTES`.
+
+When the runner starts, it also frees a task it still holds for a run whose
+`run` label someone else set to an ended state meanwhile.
 
 ## Asking a person
 

@@ -30,7 +30,7 @@ from the board.
 | `RUNNER_REPOS_DIR` | `~/repos` | Clones, and their `.wt/` worktrees |
 | `RUNNER_TOOLS_REPO` | unset (no board tools) | The board app's `owner/repo`: kept checked out at its newest main in `<clone>.tools`, for runs' `pnpm task` and `pnpm nit` |
 | `RUNNER_LOG_DIR` | `~/.local/state/ab-runner/runs` | One log per run, and the runner's ledgers |
-| `RUNNER_IDLE_MINUTES` | `45` | Minutes without output before a run is stopped |
+| `RUNNER_IDLE_MINUTES` | `45` | Minutes without output before a run is stopped. A run whose agent ends its turn early doesn't wait this long ([runs.md](runs.md)) |
 | `RUNNER_GRACE_SECONDS` | `7200` with `compose.yaml`, `30` in the bare image, unset on a host (wait for the runs to end) | On SIGTERM, how long until the runner exits. The last 45 seconds go to stopping and settling the runs still going, so with 45 or less they are stopped at once |
 | `RUNNER_PORTABLE` | `on` in the image, unset on a host | `on` skips the per-run bubblewrap boxes: the container is the boundary ([isolation](install.md#isolation-plainly)) |
 

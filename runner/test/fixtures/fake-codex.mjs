@@ -4,7 +4,12 @@
 //
 // - replay: everything, then exits
 // - gate:   everything but the turn's end, waits for the file FAKE_GATE, then the end
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 
 if (process.argv.includes("resume") || process.argv.includes("--resume")) {
   writeFileSync(
@@ -25,8 +30,14 @@ let prompt = ""
 process.stdin.setEncoding("utf8")
 process.stdin.on("data", (chunk) => (prompt += chunk))
 process.stdin.on("end", async () => {
-  if (process.env.FAKE_PROMPT_OUT)
+  if (process.env.FAKE_PROMPT_OUT) {
     writeFileSync(process.env.FAKE_PROMPT_OUT, prompt)
+    // Every turn's prompt, one JSON string a line.
+    appendFileSync(
+      process.env.FAKE_PROMPT_OUT + ".all",
+      JSON.stringify(prompt) + "\n"
+    )
+  }
   for (const l of lines.filter((l) => !isEnd(l))) process.stdout.write(`${l}\n`)
   if (mode === "gate")
     while (!existsSync(process.env.FAKE_GATE))
