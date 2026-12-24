@@ -219,15 +219,16 @@ export function readQuestions(replies: readonly MessageView[]): {
 } {
   const live = replies
     .filter((reply) => !reply.deleted)
-    .toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   const questions = live.filter((r) => kindOf(r.labels) === "question")
   const given = live.filter((r) => kindOf(r.labels) === "answer")
-  const latest = questions.at(-1)
+  const newestFirst = [...questions].reverse()
+  const latest = newestFirst.at(0)
   return {
     // Only the newest question counts: asking again replaces the one before.
     open: latest && !given.some((a) => answers(a, latest)) ? latest : null,
     answered: given.map((answer) => ({
-      question: questions.findLast((q) => answers(answer, q)) ?? null,
+      question: newestFirst.find((q) => answers(answer, q)) ?? null,
       answer,
     })),
   }
