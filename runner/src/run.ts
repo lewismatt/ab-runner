@@ -886,7 +886,7 @@ export class Run {
       await this.attempt("usage limit reply", () =>
         this.status(
           "usage-limit",
-          "The subscription's usage limit was reached, so the runner stops this run and frees the task."
+          `The subscription's usage limit was reached, so the runner stops this run${taskState === "claimed" ? " and frees the task" : ""}.`
         )
       )
       this.stop("the subscription's usage limit was reached")

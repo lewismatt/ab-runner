@@ -237,24 +237,26 @@ export class HeldQueue {
     this.options.log(
       `queued ${run} on ${item.taskId} behind ${behind} (area ${area})`
     )
-    await this.sayQueued(item.taskId, run, area, behind)
+    await this.sayQueued(item, area, behind)
     return true
   }
 
   /**
    * Says a run is queued behind `behind`, unless the run's latest status
    * already says so: the card and Session show the latest one, so a blocker
-   * that comes back after another is said again. Never throws.
+   * that comes back after another is said again. A run cancelled or replaced
+   * since it was queued says nothing. Never throws.
    */
   private async sayQueued(
-    taskId: string,
-    run: string,
+    { taskId, request }: PendingRun,
     area: string,
     behind: string
   ): Promise<void> {
     const { board, machine } = this.options
+    const { run } = request
     try {
-      const { replies } = await board.thread(taskId)
+      const { message, replies } = await board.thread(taskId)
+      if (message.labels.run !== queuedLabel(request)) return
       const latest = replies.findLast(
         (r) =>
           !r.deleted && r.labels?.kind === "run-status" && r.labels.run === run
@@ -357,7 +359,7 @@ export class HeldQueue {
           } else if (behind !== h.behind || task.area !== h.area) {
             h.behind = behind
             h.area = task.area
-            await this.sayQueued(taskId, run, task.area, behind)
+            await this.sayQueued(h.item, task.area, behind)
           }
           continue
         }

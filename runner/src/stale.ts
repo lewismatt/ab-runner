@@ -79,7 +79,8 @@ export async function settleStaleRun(
   label: RunLabel,
   options: {
     now?: () => Date
-    reason?: string
+    /** Why it ended, when an admin's cancel did it. */
+    cancelReason?: string
     /** Whether a reply is an admin's cancel of this run (ABR-30): it then ends as `cancelled`. */
     cancels?: (reply: MessageView) => boolean
     /** Uploads what the run logged before it stopped (AB-69). */
@@ -104,7 +105,7 @@ export async function settleStaleRun(
   const ended =
     cancelled || label.state === "cancelled" ? "cancelled" : "stopped"
   const reason =
-    options.reason ??
+    (cancelled ? options.cancelReason : undefined) ??
     (over
       ? `its label was set to ${label.state}, but the runner on ${label.machine} had not closed the run`
       : cancelled

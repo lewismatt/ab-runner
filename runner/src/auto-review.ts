@@ -35,6 +35,13 @@ export type AutoReviewerOptions = {
   handle: (message: MessageView) => Promise<unknown>
 }
 
+/** Ready, or claimed until a time that has passed: the next claim replaces that one. */
+function isFree({ task }: MessageView, now: Date): boolean {
+  if (task?.state !== "claimed") return task?.state === "ready"
+  const until = Date.parse(task.claim?.until ?? "")
+  return until <= now.getTime()
+}
+
 /**
  * Tracks review-stage tasks already checked while the live feed is connected
  * and posts automatic review requests for eligible handoffs.
@@ -138,13 +145,15 @@ export class AutoReviewer {
         )
           continue
         if (!root.labels.key) continue
-        if (root.task?.state && root.task.state !== "ready") continue
+        if (root.task?.state && !isFree(root, this.options.now())) continue
         if ((root.labels.review ?? project.review) !== "agent") continue
         if (this.options.isFeedLive() && this.reviewChecked.has(root.id))
           continue
         const thread = await board.thread(root.id)
         const task = taskFromThread(thread, project)
-        if (runRefusal(task)) {
+        // The state read here can still say `claimed` after the claim's time is up.
+        const free = isFree(thread.message, this.options.now())
+        if (runRefusal(free ? { ...task, nativeState: "ready" } : task)) {
           markChecked(root.id)
           continue
         }

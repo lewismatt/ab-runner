@@ -187,6 +187,25 @@ describe("a request that hasn't started", () => {
     expect(await statuses(w)).toEqual(["queued", "cancelled"])
   })
 
+  it("doesn't say it's queued after a cancel that came in between", async () => {
+    const w = await setup({ mode: "exit", taskLabels: { area: "ui" } })
+    const { task } = await w.memory.team.tasks.create("demo/work", {
+      text: "In flight",
+      labels: { key: "DM-8", area: "ui" },
+    })
+    await w.memory.team.as("codex").tasks.claim(task.id)
+    const labelIf = w.memory.board.labelIf.bind(w.memory.board)
+    w.memory.board.labelIf = async (id, name, value, was) => {
+      const done = await labelIf(id, name, value, was)
+      if (value === label(w, "queued"))
+        await w.runner.cancel(await requestCancel(w))
+      return done
+    }
+    await w.runner.handle(await requestRun(w))
+    await expectReady(w)
+    expect(await statuses(w)).toEqual(["cancelled"])
+  })
+
   it.each(["read", "unreadable"])(
     "takes no slot when cancelled during its area check (%s)",
     async (outcome) => {
@@ -259,6 +278,11 @@ describe("a request that hasn't started", () => {
     await w.runner.idle()
     await expectReady(w)
     expect(existsSync(join(w.dir, "prompt.json"))).toBe(false)
+    // Nothing is remembered of a run that won't be tried again.
+    const { launchFailures } = w.runner as unknown as {
+      launchFailures: Map<string, number>
+    }
+    expect(launchFailures.size).toBe(0)
   })
 })
 
@@ -349,6 +373,21 @@ describe("a cancel asked for while the runner was off", () => {
     expect(
       replies(await thread(w), "session").map((r) => r.labels.status)
     ).toEqual(["cancelled"])
+  })
+
+  it("doesn't blame a cancel that was taken back", async () => {
+    const w = await setup({ mode: "exit" })
+    await requestRun(w)
+    await w.memory.board.claims.claim(w.taskId, w.harness, 3600)
+    await w.memory.team
+      .as(w.harness)
+      .label(w.taskId, { set: { run: label(w, "running") } })
+    const asked = await requestCancel(w)
+    await w.memory.team.as(ADMIN).delete(asked.id)
+    await w.runner.cancel(asked)
+    const [status] = replies(await thread(w), "run-status")
+    expect(status.labels.status).toBe("stopped")
+    expect(status.text).not.toContain("admin")
   })
 
   it("doesn't take a harness's cancel for an admin's", async () => {

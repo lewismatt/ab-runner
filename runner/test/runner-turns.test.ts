@@ -236,7 +236,8 @@ describe("a Codex run (AB-65)", () => {
     expect(t.message.task?.state).toBe("ready")
   })
 
-  it("says so when the usage limit ends the run", async () => {
+  /** A Codex run whose first turn ends at the usage limit. */
+  const limited = async () => {
     const w = await setup({ mode: "replay", harness: "codex" })
     const stream = join(w.dir, "limit.jsonl")
     writeFileSync(
@@ -253,6 +254,38 @@ describe("a Codex run (AB-65)", () => {
         .join("\n")
     )
     w.env.FAKE_STREAM = stream
+    return w
+  }
+
+  it.each([
+    [true, "stops this run and frees the task."],
+    [false, "stops this run."],
+  ])("says what a usage limit does (claimed: %s)", async (claimed, words) => {
+    const w = await limited()
+    if (!claimed) {
+      // The agent gave the task back before its usage ran out.
+      const read = w.memory.board.thread.bind(w.memory.board)
+      w.memory.board.thread = async (id) => {
+        const t = await read(id)
+        const { task } = t.message
+        return task?.state === "claimed"
+          ? {
+              ...t,
+              message: { ...t.message, task: { ...task, state: "ready" } },
+            }
+          : t
+      }
+    }
+    await w.runner.handle(await requestRun(w))
+    await w.runner.idle()
+    const said = replies(await thread(w), "run-status").find(
+      (r) => r.labels.status === "usage-limit"
+    )
+    expect(said?.text).toMatch(new RegExp(`${words.replace(".", "\\.")}$`))
+  })
+
+  it("says so when the usage limit ends the run", async () => {
+    const w = await limited()
     await w.runner.handle(await requestRun(w))
     await w.runner.idle()
     const t = await thread(w)
@@ -503,6 +536,36 @@ it("requests one review per handoff on another harness only when enabled", async
   ).toMatchObject({ model: "test", effort: "high" })
   expect(authorOf(requests[0]).profile).toBe(board.profile)
   expect(replies.filter((r) => r.labels.status === "started")).toHaveLength(1)
+})
+
+it("reviews a task whose claim has run out, and not one still held", async () => {
+  let ahead = 0
+  const w = await setup({
+    mode: "exit",
+    taskLabels: { stage: "review", review: "agent" },
+    runner: { now: () => new Date(Date.now() + ahead) },
+  })
+  const { board, team } = w.memory
+  await team
+    .as("codex")
+    .reply(w.taskId, { text: "ready", labels: { kind: "handoff" } })
+  await team.as(ADMIN).post("agent-board/projects", {
+    text: policyText({
+      reviews: { enabled: true, reviewers: ["claude"], merge: true },
+    }),
+    labels: { kind: "policy" },
+  })
+  await team.as("codex").tasks.claim(w.taskId, { lease: 3600 })
+  const requests = async () =>
+    replies(await board.thread(w.taskId), "run").map((r) => r.labels.mode)
+  await w.runner.scanReviews()
+  expect(await requests()).toEqual([])
+  // The board goes on saying `claimed`: only its time tells.
+  ahead = 3600_000 + 1000
+  await w.runner.scanReviews()
+  expect((await board.thread(w.taskId)).message.task?.state).toBe("claimed")
+  expect(await requests()).toEqual(["review"])
+  await w.runner.idle()
 })
 
 it("leaves automatic reviews unrequested while all slots are busy", async () => {
