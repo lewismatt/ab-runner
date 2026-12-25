@@ -262,9 +262,12 @@ Defined in `@ab-runner/protocol/runs/records` and
     the claim back: the runner releases it, clears `wip` and `wip-until`, posts
     `status=cancelled`, and leaves the label's ended state as it is. A run it
     never closed also gets its session reply. If the claim was made elsewhere,
-    one `status=refused` reply says when it ends, and nothing else changes.
-  - Any other run that has already ended gets one `status=refused` reply saying
-    so, and nothing else changes. Repeating a request does nothing more.
+    a `status=refused` reply says when it ends, and nothing else changes.
+  - A request for any other run that has already ended gets a `status=refused`
+    reply saying so, and nothing else changes. After a cancel that worked, asking
+    again does nothing.
+  - A refusal answers every request posted before it. One posted later gets its
+    own, even when nothing has changed, so whoever asked isn't left waiting.
   - A request made while the runner is off is handled on its next start, for a
     run whose label is still live, `requested` or `queued`, and for an ended one
     that still holds its task.

@@ -106,7 +106,7 @@ go only through the live view.
 The same request frees a task that a run still holds after it has ended. The
 board lets only the holder of a claim release it, so the runner that made the
 claim gives it back. It can't free a task claimed on another machine: it says so
-on the thread, with the time that claim ends.
+on the thread each time it's asked, with the time that claim ends.
 
 ## Merging an approved pull request
 

@@ -148,6 +148,29 @@ describe("counting failed calls", () => {
     expect(stop?.reason.match(/`/g)).toHaveLength(2)
   })
 
+  it("counts a call once when its result comes again, as Codex's failed edits do", () => {
+    const twice = (i: number) => {
+      const [call, result] = command(`patch ${i}`, false)
+      return [call, result, { ...result }]
+    }
+    const failing = times(FAILED_CALL_LIMITS.inARow - 1, twice)
+    expect(feed(failing)).toBeNull()
+    const stop = feed([...failing, ...command("patch last", false)])
+    expect(stop?.reason).toMatch(/^20 tool calls failed in a row/)
+    expect(stop?.reason).not.toContain("unnamed")
+  })
+
+  it("says so plainly when the limit is one", () => {
+    const failing = command("gh pr edit 7", false)
+    for (const limits of [
+      { inARow: 0, same: 1 },
+      { inARow: 1, same: 0 },
+    ])
+      expect(feed(failing, limits)?.reason).toBe(
+        "a tool call failed: Bash `gh pr edit 7`"
+      )
+  })
+
   it("can be turned off", () => {
     const failing = times(100, () => command("gh pr edit 7", false))
     expect(feed(failing, { inARow: 0, same: 0 })).toBeNull()

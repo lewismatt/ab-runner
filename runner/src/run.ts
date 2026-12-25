@@ -324,7 +324,7 @@ export class Run {
       ...deps,
       teardown: deps.teardown ?? realTeardown({ exec: deps.docker }),
     } as Run["deps"]
-    this.failedCalls = new FailedCalls(deps.failedCallLimits)
+    this.failedCalls = new FailedCalls(this.deps.failedCallLimits)
     this.id = input.request.run
     this.runLabel = labelFor(input.request, deps.machine, "requested")
   }
