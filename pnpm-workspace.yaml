@@ -7,7 +7,9 @@ allowBuilds:
   esbuild: false
 
 overrides:
-  # AB-147: @vercel/oidc 3.8.10 (through @vercel/blob 2) pins @vercel/cli-config 0.3.1, which pins
-  # zod 4.1.11 (GHSA-mrhx-c7xc-m3w5, fixed in 4.6.6). Remove once @vercel/oidc moves to
-  # @vercel/cli-config 0.6 or later, which asks for zod ^4.6.6 itself.
+  # AB-147: @vercel/blob 3.0.1 no longer needs this (it uses @vercel/oidc 6 -> @vercel/cli-config
+  # 0.6 -> zod ^4.6.6), but @vercel/board still declares optional peer @vercel/blob ^2.8.0, so pnpm
+  # auto-installs @vercel/blob 2.9.0 -> @vercel/oidc 3.8.10 -> @vercel/cli-config 0.3.1 ->
+  # zod 4.1.11 (GHSA-mrhx-c7xc-m3w5, fixed in 4.6.6) for packages/protocol. Remove once
+  # @vercel/board accepts @vercel/blob 3 (or no longer auto-installs @vercel/blob 2).
   "@vercel/cli-config>zod": ^4.6.6

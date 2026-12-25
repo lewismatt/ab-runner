@@ -58,11 +58,11 @@ importers:
         specifier: workspace:*
         version: link:../packages/protocol
       '@vercel/blob':
-        specifier: 2.9.0
-        version: 2.9.0
+        specifier: 3.0.1
+        version: 3.0.1
       '@vercel/board':
-        specifier: 0.87.1
-        version: 0.87.1(@vercel/blob@2.9.0)
+        specifier: 0.88.0
+        version: 0.88.0(@vercel/blob@3.0.1)
       '@vercel/sandbox':
         specifier: 5.4.1
         version: 5.4.1
@@ -377,8 +377,43 @@ packages:
     resolution: {integrity: sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==}
     engines: {node: '>=20.0.0'}
 
+  '@vercel/blob@3.0.1':
+    resolution: {integrity: sha512-UbVK+kefM/ViozGFO1KKEDmICC/6o/LNTYdS+yIbf3sM/S39Z54idEmqt7wgd58qXaIhbABha8T5b0y8hsSjyA==}
+    engines: {node: '>=22.0.0'}
+
   '@vercel/board@0.87.1':
     resolution: {integrity: sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg==}
+    engines: {node: '>=22.18'}
+    hasBin: true
+    peerDependencies:
+      '@chat-adapter/github': ^4.41.1
+      '@chat-adapter/linear': ^4.41.1
+      '@chat-adapter/slack': ^4.41.1
+      '@vercel/blob': ^2.8.0
+      '@vercel/connect': ^2.3.4
+      '@vercel/queue': '*'
+      chat: ^4.41.1
+      pg: ^8.11.0
+    peerDependenciesMeta:
+      '@chat-adapter/github':
+        optional: true
+      '@chat-adapter/linear':
+        optional: true
+      '@chat-adapter/slack':
+        optional: true
+      '@vercel/blob':
+        optional: true
+      '@vercel/connect':
+        optional: true
+      '@vercel/queue':
+        optional: true
+      chat:
+        optional: true
+      pg:
+        optional: true
+
+  '@vercel/board@0.88.0':
+    resolution: {integrity: sha512-pxwaBqJG8ubzU4FZl0bsJVC7LmuYj7zgycNSUqAsHWOJmL88MUXh3Uue888DTgwyVr624qH3+39fITrZeZ6Zng==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -1198,6 +1233,11 @@ snapshots:
       is-node-process: 1.2.0
       throttleit: 2.1.0
       undici: 6.29.2
+    optional: true
+
+  '@vercel/blob@3.0.1':
+    dependencies:
+      '@vercel/oidc': 6.0.5
 
   '@vercel/board@0.87.1(@vercel/blob@2.9.0)':
     dependencies:
@@ -1207,10 +1247,19 @@ snapshots:
     optionalDependencies:
       '@vercel/blob': 2.9.0
 
+  '@vercel/board@0.88.0(@vercel/blob@3.0.1)':
+    dependencies:
+      '@vercel/oidc': 6.0.5
+      jose: 6.3.1
+      zod: 4.6.7
+    optionalDependencies:
+      '@vercel/blob': 3.0.1
+
   '@vercel/cli-config@0.3.1':
     dependencies:
       xdg-app-paths: 5.5.1
       zod: 4.6.7
+    optional: true
 
   '@vercel/cli-config@0.6.1':
     dependencies:
@@ -1220,6 +1269,7 @@ snapshots:
   '@vercel/cli-exec@1.0.1':
     dependencies:
       execa: 5.1.1
+    optional: true
 
   '@vercel/cli-exec@2.0.2':
     dependencies:
@@ -1246,6 +1296,7 @@ snapshots:
       '@vercel/cli-config': 0.3.1
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
+    optional: true
 
   '@vercel/oidc@6.0.3':
     dependencies:
@@ -1394,15 +1445,18 @@ snapshots:
 
   human-signals@2.1.0: {}
 
-  is-buffer@2.0.5: {}
+  is-buffer@2.0.5:
+    optional: true
 
-  is-node-process@1.2.0: {}
+  is-node-process@1.2.0:
+    optional: true
 
   is-stream@2.0.1: {}
 
   isexe@2.0.0: {}
 
-  jose@5.10.0: {}
+  jose@5.10.0:
+    optional: true
 
   jose@6.2.3: {}
 
@@ -1762,7 +1816,8 @@ snapshots:
     transitivePeerDependencies:
       - react-native-b4a
 
-  throttleit@2.1.0: {}
+  throttleit@2.1.0:
+    optional: true
 
   tinybench@6.2.5: {}
 
@@ -1783,7 +1838,8 @@ snapshots:
 
   undici-types@7.24.6: {}
 
-  undici@6.29.2: {}
+  undici@6.29.2:
+    optional: true
 
   undici@8.14.1: {}
 
@@ -1855,6 +1911,7 @@ snapshots:
     dependencies:
       os-paths: 4.4.0
       xdg-portable: 7.3.0
+    optional: true
 
   xdg-portable@7.3.0:
     dependencies:
