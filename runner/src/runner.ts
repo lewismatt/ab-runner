@@ -496,7 +496,7 @@ export class Runner {
       // Nothing here runs it: an earlier runner left it, and startup couldn't settle it.
       const outcome = await settleStaleRun(board, taskId, label, {
         now: this.options.now,
-        reason: `an admin cancelled the run, which ${machine} was no longer running`,
+        cancelReason: `an admin cancelled the run, which ${machine} was no longer running`,
         cancels: (reply) => reply.id === message.id,
         transcripts: this.options.transcripts,
       })
@@ -882,8 +882,10 @@ export class Runner {
           this.draining ||
           this.abort.signal.aborted ||
           this.cancelled.has(run)
-        )
+        ) {
+          this.launchFailures.delete(run)
           return
+        }
         this.slots.enqueue(run, item)
         this.pump()
       }, this.options.launchRetryMs ?? 30_000)
