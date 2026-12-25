@@ -5,6 +5,10 @@
  * one as a stop would have (DESIGN §14.3 step 7): give a claim the harness
  * still holds back, say it stopped, close it with a `kind=session` reply, and
  * move the `run` label on. A run already closed is left alone.
+ *
+ * A run whose label someone else moved to an ended state meanwhile, with no
+ * closing reply from the runner, still has its claim: that one is settled the
+ * same way and keeps the label it has (ABR-34).
  */
 import {
   formatRunLabel,
@@ -32,6 +36,27 @@ export const LIVE_RUN_STATES: readonly RunState[] = [
   "waiting",
   "limited",
 ]
+
+/** The states a run has ended in. */
+const ENDED_RUN_STATES: readonly RunState[] = [
+  "finished",
+  "failed",
+  "stopped",
+  "cancelled",
+]
+
+/**
+ * Whether a task is still claimed as the harness of a run its label says has
+ * ended (ABR-34). `settleStaleRun` then checks that the runner never closed
+ * it: a run an admin stopped keeps its claim, and has its session reply.
+ */
+export function endedButHeld(root: MessageView, label: RunLabel): boolean {
+  return (
+    ENDED_RUN_STATES.includes(label.state) &&
+    root.task?.state === "claimed" &&
+    claimedAs(root.task.claim?.actor, label.harness)
+  )
+}
 
 type StaleOutcome = "settled" | "relabelled" | "skipped"
 
@@ -90,12 +115,24 @@ export async function settleStaleRun(
   const cancelled = replies.some(
     (r) => !r.deleted && options.cancels?.(r) === true
   )
-  const ended = cancelled ? "cancelled" : "stopped"
+  // Someone else's hand moved the label: it stays as they left it.
+  const over = ENDED_RUN_STATES.includes(label.state)
+  if (
+    over &&
+    (!endedButHeld(message, label) ||
+      !runReplies.some((r) => r.labels.status === "started") ||
+      runReplies.some((r) => r.labels.kind === "session"))
+  )
+    return "skipped"
+  const ended =
+    cancelled || label.state === "cancelled" ? "cancelled" : "stopped"
   const reason =
     options.reason ??
-    (cancelled
-      ? `an admin cancelled the run while the runner on ${label.machine} was off`
-      : `the runner on ${label.machine} restarted while this run was going`)
+    (over
+      ? `its label was set to ${label.state}, but the runner on ${label.machine} had not closed the run`
+      : cancelled
+        ? `an admin cancelled the run while the runner on ${label.machine} was off`
+        : `the runner on ${label.machine} restarted while this run was going`)
   // Closed already, with only the label left behind.
   if (await relabelFromSession(board, taskId, label, runReplies))
     return "relabelled"
@@ -128,7 +165,7 @@ export async function settleStaleRun(
   if (!statuses.some((r) => r.labels.status === ended))
     await board.reply(
       taskId,
-      `${cancelled ? "Cancelled" : "Stopped"}: ${reason}.`,
+      `${ended === "cancelled" ? "Cancelled" : "Stopped"}: ${reason}.`,
       runStatusLabels(label.run, ended)
     )
 
@@ -169,11 +206,12 @@ export async function settleStaleRun(
   )
   if (transcripts && !uploaded)
     await transcripts.attach(label.run, session.id).catch(() => {})
-  await board.labelIf(
-    taskId,
-    "run",
-    formatRunLabel({ ...label, state: ended }),
-    current
-  )
+  if (!over)
+    await board.labelIf(
+      taskId,
+      "run",
+      formatRunLabel({ ...label, state: ended }),
+      current
+    )
   return "settled"
 }

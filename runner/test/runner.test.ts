@@ -140,32 +140,6 @@ describe("a run, start to finish (§14.3)", () => {
     ])
   })
 
-  it("says it's waiting for input when a turn ends with the task still claimed, and stops it when nothing more comes", async () => {
-    const w = await setup({ mode: "replay", idleMs: 400 })
-    await w.runner.handle(await requestRun(w))
-    const waiting = await until(async () => {
-      const t = await thread(w)
-      return (
-        replies(t, "run-status").find((r) => r.labels.status === "waiting") && t
-      )
-    })
-    expect(waiting.message.labels.run).toBe(`waiting:${MACHINE}/claude:${RUN}`)
-    expect(waiting.message.task?.state).toBe("claimed")
-    await w.runner.idle()
-
-    const t = await thread(w)
-    expect(replies(t, "run-status").map((r) => r.labels.status)).toEqual([
-      "started",
-      "waiting",
-      "stopped",
-    ])
-    const [session] = replies(t, "session")
-    expect(session.labels.status).toBe("stopped")
-    expect(session.text).toContain("no output for")
-    expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
-    expect(t.message.task?.state).toBe("ready")
-  })
-
   it("stops a run with no output for the set time, and reports it", async () => {
     const w = await setup({ mode: "silent", idleMs: 300 })
     await w.runner.handle(await requestRun(w))

@@ -29,7 +29,7 @@ describe("when the runner stops, and starts again (AB-77)", () => {
   /** A run the runner left behind: the label, the started reply, and what's held. */
   async function leftBehind(
     w: World,
-    state: "running" | "waiting",
+    state: "running" | "waiting" | "cancelled" | "stopped",
     held: "claude" | "codex" | null = "claude",
     machine = MACHINE
   ) {
@@ -130,6 +130,47 @@ describe("when the runner stops, and starts again (AB-77)", () => {
       expect(sessions[0].text).toContain("restarted while this run was going")
       expect(sessions[0].text).toContain("released the task")
       expect(authorOf(sessions[0]).profile).toBe(`runner-${MACHINE}`)
+    }
+  )
+
+  it.each(["cancelled", "stopped"] as const)(
+    "on start, frees a task whose run someone marked %s while the claim stayed (ABR-34)",
+    async (state) => {
+      const w = await setup({ mode: "exit" })
+      await leftBehind(w, state)
+      await w.runner.recover()
+      await w.runner.recover()
+
+      const t = await thread(w)
+      expect(t.message.task?.state).toBe("ready")
+      expect(t.message.labels.wip).toBeUndefined()
+      expect(t.message.labels.run).toBe(label(state))
+      const sessions = replies(t, "session")
+      expect(sessions).toHaveLength(1)
+      expect(sessions[0].labels.status).toBe(state)
+      expect(sessions[0].text).toContain(`its label was set to ${state}`)
+      expect(sessions[0].text).toContain("released the task")
+    }
+  )
+
+  it.each(["a run it closed itself", "someone else's claim"] as const)(
+    "on start, leaves the claim of %s alone when the run's label has ended",
+    async (what) => {
+      const w = await setup({ mode: "exit" })
+      const closed = what === "a run it closed itself"
+      await leftBehind(w, "stopped", closed ? "claude" : "codex")
+      // An admin's Stop keeps the claim on purpose, and has its session reply.
+      if (closed)
+        await w.memory.board.reply(w.taskId, "Stopped", {
+          kind: "session",
+          run: RUN,
+          status: "stopped",
+        })
+      await w.runner.recover()
+      const t = await thread(w)
+      expect(t.message.task?.state).toBe("claimed")
+      expect(t.message.labels.wip).toBe(closed ? "claude" : "codex")
+      expect(replies(t, "session")).toHaveLength(closed ? 1 : 0)
     }
   )
 

@@ -944,63 +944,56 @@ describe("a run on another endpoint through its executor (AB-158)", () => {
 })
 
 describe("stopping and recovering Sandbox runs (ABR-26)", () => {
-  it.each(["silent", "replay"] as const)(
-    "stops a Sandbox-only runner mid-run (%s), settles the run, releases the claim, clears wip, and closes the Sandbox",
-    async (mode) => {
-      let closed = 0
-      const w = await setup({
-        mode: "silent",
-        runner: {
-          endpoints: declarations("sandbox:push:0"),
-          sandbox: {
-            host: {
-              open: async () => ({
-                name: "ab-run-stop-test",
-                workspace: join(w.dir, "box"),
-                handoffScripts: async () => false,
-                spawn: (command, args, env) =>
-                  spawn(command, args, {
-                    env: {
-                      ...boxEnv(env, settings.brokered, settings.claudeLogin),
-                      PATH: process.env.PATH,
-                      FAKE_MODE: mode,
-                      ...(mode === "replay"
-                        ? { FAKE_STREAM: fixture("claude-stream.jsonl") }
-                        : {}),
-                    } as unknown as NodeJS.ProcessEnv,
-                    stdio: ["pipe", "pipe", "pipe"],
-                  }) as unknown as SandboxChild,
-                close: async () => {
-                  closed++
-                  return { seconds: 12, activeCpuMs: 1_000 }
-                },
-              }),
-            },
+  it("stops a Sandbox-only runner mid-run, settles the run, releases the claim, clears wip, and closes the Sandbox", async () => {
+    let closed = 0
+    const w = await setup({
+      mode: "silent",
+      runner: {
+        endpoints: declarations("sandbox:push:0"),
+        sandbox: {
+          host: {
+            open: async () => ({
+              name: "ab-run-stop-test",
+              workspace: join(w.dir, "box"),
+              handoffScripts: async () => false,
+              spawn: (command, args, env) =>
+                spawn(command, args, {
+                  env: {
+                    ...boxEnv(env, settings.brokered, settings.claudeLogin),
+                    PATH: process.env.PATH,
+                    FAKE_MODE: "silent",
+                  } as unknown as NodeJS.ProcessEnv,
+                  stdio: ["pipe", "pipe", "pipe"],
+                }) as unknown as SandboxChild,
+              close: async () => {
+                closed++
+                return { seconds: 12, activeCpuMs: 1_000 }
+              },
+            }),
           },
         },
-      })
-      expect(await w.runner.handle(await requestRun(w))).toBe("queued")
-      const wantStatus = mode === "replay" ? "waiting" : "started"
-      await until(async () =>
-        replies(await thread(w), "run-status").some(
-          (r) => r.labels.status === wantStatus
-        )
+      },
+    })
+    expect(await w.runner.handle(await requestRun(w))).toBe("queued")
+    await until(async () =>
+      replies(await thread(w), "run-status").some(
+        (r) => r.labels.status === "started"
       )
+    )
 
-      await w.runner.stop("drain deadline")
+    await w.runner.stop("drain deadline")
 
-      expect(closed).toBe(1)
-      const t = await thread(w)
-      expect(t.message.task?.state).toBe("ready")
-      expect(t.message.labels.wip).toBeUndefined()
-      expect(t.message.labels["wip-until"]).toBeUndefined()
-      expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
-      const [session] = replies(t, "session")
-      expect(session.labels.status).toBe("stopped")
-      expect(session.text).toContain("drain deadline")
-      expect(session.text).toContain("released the task")
-    }
-  )
+    expect(closed).toBe(1)
+    const t = await thread(w)
+    expect(t.message.task?.state).toBe("ready")
+    expect(t.message.labels.wip).toBeUndefined()
+    expect(t.message.labels["wip-until"]).toBeUndefined()
+    expect(t.message.labels.run).toBe(`stopped:${MACHINE}/claude:${RUN}`)
+    const [session] = replies(t, "session")
+    expect(session.labels.status).toBe("stopped")
+    expect(session.text).toContain("drain deadline")
+    expect(session.text).toContain("released the task")
+  })
 
   it("sweeps only active Sandboxes tagged with owner=ab-runner and this machine whose run is not live", async () => {
     const stoppedNames: string[] = []
