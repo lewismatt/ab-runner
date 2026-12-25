@@ -42,6 +42,7 @@ import {
   sandboxTimeWarning,
 } from "./check"
 import { ghPrOpen } from "./github"
+import { signInCheck } from "./sign-ins"
 import { mergeIO } from "./merge"
 import { DEFAULT_PRUNE_TIMEOUT_MS, Runner, RUNNER_VERSION } from "./runner"
 import { blobSink, dirSink, Transcripts } from "./transcripts"
@@ -288,6 +289,7 @@ const runner: Runner = new Runner({
   idleMs: config.idleMinutes * 60_000,
   killGraceMs: 10_000,
   prepareWorktree: (plan) => prepareWorktree(plan),
+  checkSignIns: signInCheck({ env: process.env, logDir: config.logDir }),
   ...(config.toolsRepo
     ? {
         prepareTools: () =>

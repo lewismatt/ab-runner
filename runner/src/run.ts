@@ -24,7 +24,7 @@ import { transcriptRoute } from "@ab-runner/protocol/runs/transcripts"
 import { isBoardError, type RunnerBoard, type ThreadRead } from "./board"
 import type { HarnessAdapter, TurnEnd } from "./harness/types"
 import { portableMode } from "./check"
-import { checkGitHubCli } from "./github"
+import type { SignInCheck } from "./sign-ins"
 import {
   makeRunTmp,
   runTmpDir,
@@ -138,7 +138,8 @@ export type RunDeps = {
   transcripts?: Transcripts | null
   /** The environment the harness starts from (the adapter trims it). */
   env?: Env
-  checkGitHubCli?: typeof checkGitHubCli
+  /** Checks the sign-ins a run on this machine needs before it claims (ABR-35); absent, nothing is checked. */
+  checkSignIns?: SignInCheck
   /** Takes down what the run left when it ends (AB-86): its processes, scratch and containers. */
   teardown?: Teardown
   /** Runs `docker` for teardown (AB-86); absent, containers are left alone (tests). */
@@ -277,6 +278,8 @@ export class Run {
   private stopReason: string | null = null
   /** Said in the started status when the board tools couldn't be given to the run (ABR-09). */
   private toolsWarning = ""
+  /** Said in the started status when the run's endpoint couldn't be checked (ABR-35). */
+  private signInsWarning = ""
   private settledByAgent = false
   private usageLimited = false
   private startedAt = 0
@@ -442,19 +445,20 @@ export class Run {
           fromBranch,
         })
 
-    if (request.mode === "review") {
-      const check = this.deps.checkGitHubCli ?? checkGitHubCli
-      const result = await check(
-        Object.fromEntries(
-          Object.entries(this.deps.env).filter(
-            ([key]) => !key.startsWith("RUNNER_")
-          )
-        ),
-        adapter.bwrap
-          ? { command: adapter.bwrap, runner: this.deps.logDir }
-          : undefined
+    // A run that couldn't work never claims (ABR-35). Other endpoints have
+    // sign-ins of their own, which this machine can't see.
+    if (task && this.deps.checkSignIns) {
+      const { environment } = request
+      if (
+        environment &&
+        (environment === SANDBOX || this.deps.executors?.[environment])
       )
-      if (!result.ok) return this.refuse(`Not started: ${result.message}`)
+        this.signInsWarning = ` Sign-ins on ${environment} weren't checked first.`
+      else {
+        const result = await this.deps.checkSignIns(adapter)
+        if (!result.ok)
+          return this.refuse(`Not started: on ${machine}, ${result.message}`)
+      }
     }
 
     // 3. Claim as the harness (D15), unless it was stopped while being set up
@@ -822,7 +826,7 @@ export class Run {
       if (!resume)
         void this.status(
           "started",
-          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.${this.toolsWarning}`
+          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.${this.toolsWarning}${this.signInsWarning}`
         ).catch((error) =>
           this.deps.log(`run ${this.id}: started reply: ${String(error)}`)
         )

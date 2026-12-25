@@ -14,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { createTeamHandle, RunnerConfigError } from "../src/board"
 import { SAFE_GIT } from "../src/git"
 import { boardCommand, ConfigError, loadConfig } from "../src/config"
-import { checkGitHubCli } from "../src/github"
 import { SessionLog } from "../src/log"
 import {
   githubRepoOf,
@@ -30,46 +29,6 @@ const base = {
   RUNNER_APP_PROJECT_ID: "prj_abc123",
   RUNNER_TEAM: "example-team",
 }
-
-describe("the GitHub CLI setup check", () => {
-  it.each(["missing", "signed out", "signed in"])(
-    "reports gh %s",
-    async (state) => {
-      const dir = mkdtempSync(join(tmpdir(), "runner-gh-"))
-      try {
-        if (state !== "missing")
-          writeFileSync(
-            join(dir, "gh"),
-            `#!/bin/sh
-if [ "$1" = "--version" ]; then exit 0; fi
-[ "$*" = "api --hostname github.com user --silent" ] || exit 2
-[ "$GH_PROMPT_DISABLED" = 1 ] && [ -z "$GH_DEBUG" ] || exit 3
-[ -z "$RUNNER_TEST_SECRET" ] || exit 4
-printf '%s\\n' 'private diagnostic' >&2
-exit ${state === "signed in" ? 0 : 1}
-`,
-            { mode: 0o700 }
-          )
-        const result = await checkGitHubCli({
-          PATH: dir,
-          GH_DEBUG: "api",
-          RUNNER_TEST_SECRET: "runner-only",
-        })
-        expect(result.ok).toBe(state === "signed in")
-        expect(result.message).toContain(
-          {
-            missing: "gh is missing",
-            "signed out": "could not authenticate",
-            "signed in": "installed and authenticated",
-          }[state]
-        )
-        expect(result.message).not.toContain("private diagnostic")
-      } finally {
-        rmSync(dir, { recursive: true, force: true })
-      }
-    }
-  )
-})
 
 describe("the runner's configuration", () => {
   it("has the §14 defaults", () => {

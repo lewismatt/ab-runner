@@ -391,41 +391,6 @@ it("explains an unattributed handoff", () => {
   ).toBe("The latest handoff has no identifiable author.")
 })
 
-it.each([
-  "gh is missing or cannot run on the agent user's PATH.",
-  "gh is installed but could not authenticate to github.com.",
-])("refuses a review before claiming when %s", async (message) => {
-  const checkGitHubCli = vi.fn(async () => ({ ok: false, message }))
-  const w = await setup({
-    mode: "exit",
-    taskLabels: { stage: "review", review: "agent" },
-    runner: { checkGitHubCli },
-  })
-  const { team, board } = w.memory
-  const config = (await board.registryRoots()).find(
-    (entry) => entry.labels.kind === "config"
-  )!
-  await team.label(config.id, { set: { reviewers: w.harness } })
-  await team
-    .as("codex")
-    .reply(w.taskId, { text: "ready", labels: { kind: "handoff" } })
-  const claim = vi.spyOn(board.claims, "claim")
-  const request = await requestRun(w, RUN, w.taskId, ADMIN, "review")
-  await w.runner.handle(request)
-  await w.runner.idle()
-  await w.runner.handle(request)
-
-  const t = await thread(w)
-  expect(checkGitHubCli).toHaveBeenCalledTimes(1)
-  expect(claim).not.toHaveBeenCalled()
-  expect(t.message.task?.state).toBe("ready")
-  expect(t.message.labels.run).toBe(`cancelled:${MACHINE}/claude:${RUN}`)
-  expect(replies(t, "run-status")).toMatchObject([
-    { labels: { status: "refused" }, text: `Not started: ${message}` },
-  ])
-  expect(replies(t, "session")).toHaveLength(0)
-})
-
 it.each(["approve", "changes"] as const)(
   "finishes a review run when the reviewer posts %s and releases the claim",
   async (verdict) => {
@@ -435,9 +400,6 @@ it.each(["approve", "changes"] as const)(
         stage: "review",
         review: "agent",
         pr: "https://github.com/example-org/demo/pull/7",
-      },
-      runner: {
-        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
       },
     })
     const { board, team } = w.memory
@@ -486,9 +448,6 @@ it("requests one review per handoff on another harness only when enabled", async
     slots: 1,
     taskLabels: { stage: "review", review: "agent" },
     models: { test: ["medium", "high"] },
-    runner: {
-      checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
-    },
   })
   const machine = (await board.registryRoots()).find(
     (r) => r.labels.kind === "machine"
