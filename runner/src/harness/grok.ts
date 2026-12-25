@@ -149,9 +149,9 @@ function grokParser(cwd: string) {
             output.join("\n") ||
               (typeof summary === "string"
                 ? summary
-                : msg.rawOutput
-                  ? JSON.stringify(msg.rawOutput)
-                  : "")
+                : msg.rawOutput == null || msg.rawOutput === ""
+                  ? ""
+                  : JSON.stringify(msg.rawOutput))
           ),
           ...(edits.length ? { edits } : {}),
         })

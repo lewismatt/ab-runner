@@ -78,6 +78,13 @@ describe("Grok Build", () => {
           `{"type":"tool_call_update","toolCallId":"c1","status":"failed"${raw}}`
         ).events
       ).toMatchObject([{ type: "tool_result", ok: false, output: "" }])
+    // A value is still output, even one that reads as false.
+    for (const raw of ["0", "false"])
+      expect(
+        parse(
+          `{"type":"tool_call_update","toolCallId":"c1","status":"failed","rawOutput":${raw}}`
+        ).events
+      ).toMatchObject([{ type: "tool_result", ok: false, output: raw }])
   })
   it("reports login failures without waiting for an end event", () => {
     expect(replay("error").at(-1)?.turnEnd).toMatchObject({

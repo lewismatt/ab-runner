@@ -90,6 +90,8 @@ describe("counting failed calls", () => {
     "exit code: 1",
     "Command exited with code 1.",
     "Command exited with code 1.\n\nCommand output:\n",
+    // What Antigravity prints for `false`.
+    "Command exited with code 1.\n\nNo output from the command.",
   ])("doesn't count a search with no match (%j)", (output) => {
     expect(
       feed(times(50, () => command("rg nothing", false, output)))
@@ -108,6 +110,7 @@ describe("counting failed calls", () => {
   it.each([
     "Exit code 2",
     "Exit code 127.",
+    "Command exited with code 2.\n\nNo output from the command.",
     "Command exited with code 1.\n\nCommand output:\nnot signed in",
   ])("counts a failure that says something (%j)", (output) => {
     expect(
