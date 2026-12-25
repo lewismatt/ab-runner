@@ -25,22 +25,18 @@ export function antigravityAdapter(
       if (problem) throw new Error(problem)
       const model = run.choice?.model ?? options.model
       const effort = run.choice?.effort
-      return boxed(
-        run,
-        writableDirs([".gemini/antigravity-cli", ".gemini/config"], run),
-        [
-          options.command ?? "agy",
-          "--no-server",
-          "--input-format",
-          "stream-json",
-          "--output-format",
-          "stream-json",
-          "--dangerously-skip-permissions",
-          ...(resume ? ["--resume", resume] : []),
-          ...(model ? ["--model", model] : []),
-          ...(effort && effort !== "default" ? ["--effort", effort] : []),
-        ]
-      )
+      return boxed(run, writableDirs("antigravity", run), [
+        options.command ?? "agy",
+        "--no-server",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--dangerously-skip-permissions",
+        ...(resume ? ["--resume", resume] : []),
+        ...(model ? ["--model", model] : []),
+        ...(effort && effort !== "default" ? ["--effort", effort] : []),
+      ])
     },
     env(base) {
       const env = { ...base }

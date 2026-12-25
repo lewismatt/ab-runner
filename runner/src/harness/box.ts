@@ -19,19 +19,24 @@ export const SHARED_DIRS = [
   ".cache",
 ] as const
 
+/** Where each boxed harness keeps its login, which its own CLI may refresh. */
+export const LOGIN_DIRS = {
+  codex: [".codex"],
+  grok: [".grok"],
+  antigravity: [".gemini/antigravity-cli", ".gemini/config"],
+} as const
+
 /** The folders a run's commands may write: its worktree, the git directory, SHARED_DIRS. */
 export function writableDirs(
-  login:
-    ".codex" | ".grok" | readonly [".gemini/antigravity-cli", ".gemini/config"],
+  harness: keyof typeof LOGIN_DIRS,
   run: RunPaths,
   exists: (path: string) => boolean = existsSync
 ): string[] {
-  const loginDirs = typeof login === "string" ? [login] : login
   return [
     run.worktree,
     run.gitDir,
     ...(run.tmp ? [run.tmp] : []),
-    ...[...loginDirs, ...SHARED_DIRS].map((p) => join(run.home, p)),
+    ...[...LOGIN_DIRS[harness], ...SHARED_DIRS].map((p) => join(run.home, p)),
   ].filter((p) => exists(p))
 }
 

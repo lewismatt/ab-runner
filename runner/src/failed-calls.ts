@@ -24,7 +24,8 @@ const MAX_SUBJECT = 80
  * What a command that failed without a word prints: a search with no match,
  * or `test`. It says nothing is wrong, so it neither counts nor ends a row.
  */
-const SILENT = /^\s*(?:(?:error:\s*)?exit(?:ed with)?(?: code)?:?\s*1\s*)?$/i
+const SILENT =
+  /^\s*(?:(?:error:\s*|command\s+)?exit(?:ed with)?(?: code)?:?\s*1\.?\s*(?:command output:|no output from the command\.?)?\s*)?$/i
 
 export class FailedCalls {
   private readonly calls = new Map<string, { key: string; words: string }>()

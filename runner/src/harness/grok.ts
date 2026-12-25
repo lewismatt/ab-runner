@@ -54,7 +54,7 @@ export function grokAdapter(): HarnessAdapter {
     command(run, resume) {
       const problem = run.limits && limitsProblem("grok", run.limits)
       if (problem) throw new Error(problem)
-      return boxed(run, writableDirs(".grok", run), [
+      return boxed(run, writableDirs("grok", run), [
         "grok",
         "--no-auto-update",
         "--always-approve",
@@ -149,7 +149,9 @@ function grokParser(cwd: string) {
             output.join("\n") ||
               (typeof summary === "string"
                 ? summary
-                : JSON.stringify(msg.rawOutput ?? ""))
+                : msg.rawOutput == null || msg.rawOutput === ""
+                  ? ""
+                  : JSON.stringify(msg.rawOutput))
           ),
           ...(edits.length ? { edits } : {}),
         })

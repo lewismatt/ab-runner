@@ -240,7 +240,7 @@ export async function readCodexUsage(
   const home = base.HOME ?? homedir()
   const paths = { home, worktree: home, gitDir: join(home, ".codex") }
   // The probe has no worktree; only Codex's own state is writable.
-  const writable = writableDirs(".codex", paths).filter(
+  const writable = writableDirs("codex", paths).filter(
     (p) => p === join(home, ".codex")
   )
   const env = { ...base }

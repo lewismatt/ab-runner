@@ -22,10 +22,8 @@ describe("Grok Build", () => {
   it("runs one boxed prompt as the signed-in user and resumes by id", () => {
     const adapter = grokAdapter()
     const run = { worktree: "/work", gitDir: "/git", home: "/home/agent" }
-    expect(writableDirs(".grok", run, () => true)).toContain(
-      "/home/agent/.grok"
-    )
-    expect(writableDirs(".grok", run, () => true)).not.toContain(
+    expect(writableDirs("grok", run, () => true)).toContain("/home/agent/.grok")
+    expect(writableDirs("grok", run, () => true)).not.toContain(
       "/home/agent/.codex"
     )
     expect(adapter.input).toBe("once")
@@ -71,6 +69,22 @@ describe("Grok Build", () => {
       session: "01a27fb5-fa70-7583-997f-273d73c214f2",
       turnEnd: { ok: true, text: "Hello!", usageLimit: false },
     })
+  })
+  it("records nothing for a call that failed without a word", () => {
+    const parse = grokAdapter().parser("/")
+    for (const raw of ["", ',"rawOutput":null', ',"rawOutput":""'])
+      expect(
+        parse(
+          `{"type":"tool_call_update","toolCallId":"c1","status":"failed"${raw}}`
+        ).events
+      ).toMatchObject([{ type: "tool_result", ok: false, output: "" }])
+    // A value is still output, even one that reads as false.
+    for (const raw of ["0", "false"])
+      expect(
+        parse(
+          `{"type":"tool_call_update","toolCallId":"c1","status":"failed","rawOutput":${raw}}`
+        ).events
+      ).toMatchObject([{ type: "tool_result", ok: false, output: raw }])
   })
   it("reports login failures without waiting for an end event", () => {
     expect(replay("error").at(-1)?.turnEnd).toMatchObject({
