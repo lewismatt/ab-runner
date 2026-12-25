@@ -117,6 +117,40 @@ describe("the check", () => {
   })
 })
 
+describe("a slow check", () => {
+  /** Each `whoami` in turn takes `times[i]` ms and fails. */
+  const slow = (times: number[]) => {
+    let clock = 0
+    return checker([], {
+      now: () => clock,
+      timeoutMs: 1000,
+      succeeds: async (_, args) => {
+        if (!args.includes("whoami")) return true
+        await Promise.resolve()
+        clock += times.shift() ?? 0
+        return false
+      },
+    }).check
+  }
+
+  it("is named when only the first try timed out", async () => {
+    expect(await slow([1000, 10])(claude)).toMatchObject({
+      message: expect.stringContaining("timed out"),
+    })
+    expect(await slow([10, 10])(claude)).not.toMatchObject({
+      message: expect.stringContaining("timed out"),
+    })
+  })
+
+  it("is named to every run that waited for it", async () => {
+    const check = slow([1000, 1000])
+    for (const result of await Promise.all([check(claude), check(claude)]))
+      expect(result).toMatchObject({
+        message: expect.stringContaining("timed out"),
+      })
+  })
+})
+
 describe("reusing a check", () => {
   it("shares a passing one between runs, for a while", async () => {
     let clock = 0

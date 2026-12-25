@@ -115,7 +115,7 @@ describe("finding and stopping a run's processes (AB-86)", () => {
 
   it("lets a boxed harness write the run's TMPDIR", () => {
     const run = { worktree: "/w", gitDir: "/g", home: "/h", tmp: "/t" }
-    expect(writableDirs(".codex", run, () => true)).toContain("/t")
+    expect(writableDirs("codex", run, () => true)).toContain("/t")
   })
 })
 

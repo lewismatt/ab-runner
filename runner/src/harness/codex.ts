@@ -179,7 +179,7 @@ export function codexWritable(
   run: RunPaths,
   exists?: (path: string) => boolean
 ) {
-  return writableDirs(".codex", run, exists)
+  return writableDirs("codex", run, exists)
 }
 
 export function codexAdapter(options: CodexOptions = {}): HarnessAdapter {

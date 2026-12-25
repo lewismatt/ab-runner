@@ -82,23 +82,38 @@ describe("counting failed calls", () => {
     expect(feed(loop)).toBeNull()
   })
 
-  it.each(["", "\n", "Exit code 1", "exit code: 1"])(
-    "doesn't count a search with no match (%j)",
-    (output) => {
-      expect(
-        feed(times(50, () => command("rg nothing", false, output)))
-      ).toBeNull()
-      // Nor does one end a row.
-      expect(
-        feed(
-          times(6, () => [
-            ...command("gh pr view", false),
-            ...command("rg nothing", false, output),
-          ])
-        )
-      ).not.toBeNull()
-    }
-  )
+  it.each([
+    "",
+    "\n",
+    "Exit code 1",
+    "Exit code 1.",
+    "exit code: 1",
+    "Command exited with code 1.",
+    "Command exited with code 1.\n\nCommand output:\n",
+  ])("doesn't count a search with no match (%j)", (output) => {
+    expect(
+      feed(times(50, () => command("rg nothing", false, output)))
+    ).toBeNull()
+    // Nor does one end a row.
+    expect(
+      feed(
+        times(6, () => [
+          ...command("gh pr view", false),
+          ...command("rg nothing", false, output),
+        ])
+      )
+    ).not.toBeNull()
+  })
+
+  it.each([
+    "Exit code 2",
+    "Exit code 127.",
+    "Command exited with code 1.\n\nCommand output:\nnot signed in",
+  ])("counts a failure that says something (%j)", (output) => {
+    expect(
+      feed(times(10, () => command("gh pr view", false, output)))
+    ).not.toBeNull()
+  })
 
   it("tells calls apart by their whole input, not the line shown", () => {
     const edit = (text: string): SessionEventBody[] => {

@@ -26,28 +26,24 @@ const RUN = {
 
 describe("what a boxed run may write (AB-101)", () => {
   it("lists only the harness's folders, never all of ~/.local/state", () => {
-    for (const login of [".codex", ".grok"] as const)
-      expect(writableDirs(login, RUN, () => true)).toEqual([
+    for (const harness of ["codex", "grok"] as const)
+      expect(writableDirs(harness, RUN, () => true)).toEqual([
         RUN.worktree,
         RUN.gitDir,
         RUN.tmp,
-        `${HOME}/${login}`,
+        `${HOME}/.${harness}`,
         `${HOME}/.config/board`,
         `${HOME}/.local/share/com.vercel.cli`,
         `${HOME}/.local/share/pnpm`,
         `${HOME}/.local/state/pnpm`,
         `${HOME}/.cache`,
       ])
-    expect(writableDirs(".codex", RUN, () => true)).not.toContain(
+    expect(writableDirs("codex", RUN, () => true)).not.toContain(
       `${HOME}/.local/state`
     )
     // Antigravity also writes its project config under ~/.gemini/config
     // (AB-124), but never all of ~/.gemini.
-    const antigravity = writableDirs(
-      [".gemini/antigravity-cli", ".gemini/config"],
-      RUN,
-      () => true
-    )
+    const antigravity = writableDirs("antigravity", RUN, () => true)
     expect(antigravity).toContain(`${HOME}/.gemini/antigravity-cli`)
     expect(antigravity).toContain(`${HOME}/.gemini/config`)
     expect(antigravity).not.toContain(`${HOME}/.gemini`)
@@ -57,7 +53,7 @@ describe("what a boxed run may write (AB-101)", () => {
     const config = `${HOME}/.config/ab-runner`
     const args = boxArgs(
       RUN,
-      writableDirs(".codex", RUN, () => true),
+      writableDirs("codex", RUN, () => true),
       () => true
     )
     const configAt = args.indexOf(config)
@@ -87,7 +83,7 @@ describe("what a boxed run may write (AB-101)", () => {
   it("hides the runner's folder even inside a writable one", () => {
     const run = { ...RUN, runner: `${HOME}/.cache/runner`, tmp: undefined }
     const exists = (p: string) => p !== `${HOME}/.config/ab-runner`
-    const args = boxArgs(run, writableDirs(".codex", run, exists), exists)
+    const args = boxArgs(run, writableDirs("codex", run, exists), exists)
     const tmpfsAt = args.indexOf(run.runner) - 1
     expect(args[tmpfsAt]).toBe("--tmpfs")
     expect(tmpfsAt).toBeGreaterThan(args.indexOf(`${HOME}/.cache`))
@@ -97,7 +93,7 @@ describe("what a boxed run may write (AB-101)", () => {
   it("keeps the clone's hooks, config and info read-only, and hides the runner's configuration (AB-139)", () => {
     const args = boxArgs(
       RUN,
-      writableDirs(".codex", RUN, () => true),
+      writableDirs("codex", RUN, () => true),
       () => true
     )
     const gitBind = args.lastIndexOf(RUN.gitDir)
@@ -187,7 +183,7 @@ describe.skipIf(!bwrap)("the box under bubblewrap (AB-101)", () => {
   const sh = (script: string) =>
     spawnSync(
       "/usr/bin/bwrap",
-      [...boxArgs(run, writableDirs(".codex", run)), "sh", "-c", script],
+      [...boxArgs(run, writableDirs("codex", run)), "sh", "-c", script],
       { encoding: "utf8" }
     ).status
 
