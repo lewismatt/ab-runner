@@ -155,6 +155,17 @@ type RunEntry = {
   taskId: string
 }
 
+/** Whether a reply is a runner's answer of this kind to a cancel of `run`. */
+const isAnswer = (
+  reply: MessageView,
+  run: string,
+  status: "cancelled" | "refused"
+): boolean =>
+  !reply.deleted &&
+  reply.labels?.kind === "run-status" &&
+  reply.labels.run === run &&
+  reply.labels.status === status
+
 export class Runner {
   readonly version: string
   private readonly slots: Slots<PendingRun>
@@ -502,17 +513,15 @@ export class Runner {
       })
       if (outcome !== "kept") return "cancelled"
     }
-    const left = await this.freeLeft(root, label, replies)
+    // Each request is answered once: one refusal covers those made before it.
+    const refused = replies
+      .slice(replies.findIndex((r) => r.id === message.id) + 1)
+      .some((r) => isAnswer(r, run, "refused"))
+    const left = await this.freeLeft(root, label, refused)
     if (left) return left === "freed" ? "freed" : "ended"
-    // The answer names the run once, and never after a cancel that worked.
-    const answered = replies.some(
-      (r) =>
-        !r.deleted &&
-        r.labels?.kind === "run-status" &&
-        r.labels.run === run &&
-        (r.labels.status === "cancelled" || r.labels.status === "refused")
-    )
-    if (answered) return "ignored"
+    // Nothing to say after a cancel that worked, whenever it was asked for.
+    if (refused || replies.some((r) => isAnswer(r, run, "cancelled")))
+      return "ignored"
     await board.reply(
       taskId,
       `Not cancelled: run ${run} had already ended (${label.state}).`,
@@ -524,13 +533,14 @@ export class Runner {
   /**
    * An admin's cancel of a run that has ended frees its task if the run left
    * its claim behind (ABR-37), and says so. When this machine can't release
-   * the claim, the reply says when it ends instead. `null` when the run's
-   * harness doesn't hold the task, so nothing was left to free.
+   * the claim, the reply says when it ends instead, unless the request was
+   * already `refused`. `null` when the run's harness doesn't hold the task, so
+   * nothing was left to free.
    */
   private async freeLeft(
     root: MessageView,
     label: RunLabel,
-    replies: readonly MessageView[]
+    refused: boolean
   ): Promise<"freed" | "kept" | null> {
     const { board, machine } = this.options
     const left = await freeLeftClaim(board, root, label, (line) =>
@@ -548,9 +558,12 @@ export class Runner {
       return "freed"
     }
     this.log(`can't free ${root.id}: its claim wasn't made here`)
-    const text = `Not freed: run ${run} has ended, and ${harness} holds this task with a claim that ${machine} didn't make, so only its holder can release it. It ends at ${left.until}.`
-    if (!replies.some((r) => !r.deleted && r.text === text))
-      await board.reply(root.id, text, runStatusLabels(run, "refused"))
+    if (!refused)
+      await board.reply(
+        root.id,
+        `Not freed: run ${run} has ended, and ${harness} holds this task with a claim that ${machine} didn't make, so only its holder can release it. It ends at ${left.until}.`,
+        runStatusLabels(run, "refused")
+      )
     return "kept"
   }
 
@@ -574,9 +587,8 @@ export class Runner {
         (r) =>
           !r.deleted &&
           (cancelRequested(r, { machine, trust })?.run === label.run ||
-            (r.labels?.kind === "run-status" &&
-              r.labels.run === label.run &&
-              ["cancelled", "refused"].includes(r.labels.status)))
+            isAnswer(r, label.run, "cancelled") ||
+            isAnswer(r, label.run, "refused"))
       )
       if (last?.labels.kind !== "run-cancel") return false
       await this.cancel(last)

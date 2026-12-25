@@ -296,6 +296,7 @@ $B reply "$ID" "$PROGRESS" --as "$ME"`,
 # Renew first: replies and labels aren't claim-fenced.
 ${prApi} &&
   HEAD_SHA=$(gh api "$PR_API" --jq .head.sha) &&
+  { printf '%s\\n' "$HEAD_SHA" | grep -Eqx '[0-9a-f]{40}' || { echo "$PR_URL has no head commit; check it is the pull request's address." >&2; false; }; } &&
   $B tasks renew "$ID" --lease 1h --as "$ME" &&
   $B reply "$ID" --file "$HANDOFF_FILE" --label kind=handoff --as "$ME" --label "head=$HEAD_SHA" &&   # --attach screenshots
 ${summaryReply}

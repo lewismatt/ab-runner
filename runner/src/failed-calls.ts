@@ -29,6 +29,8 @@ const SILENT =
 
 export class FailedCalls {
   private readonly calls = new Map<string, { key: string; words: string }>()
+  /** Calls whose result has come. Codex can send a file change's result again, with its edits. */
+  private readonly settled = new Set<string>()
   private row = new Map<string, { words: string; times: number }>()
   private failed = 0
 
@@ -42,11 +44,12 @@ export class FailedCalls {
         key: `${event.name}\u0000${JSON.stringify(event.input ?? "")}`,
         words: callWords(event.name, subject),
       })
+      this.settled.delete(event.id)
       return null
     }
-    if (event.type !== "tool_result") return null
+    if (event.type !== "tool_result" || this.settled.has(event.id)) return null
     const call = this.calls.get(event.id)
-    this.calls.delete(event.id)
+    if (this.calls.delete(event.id)) this.settled.add(event.id)
     if (event.ok) {
       this.row = new Map()
       this.failed = 0
@@ -59,9 +62,13 @@ export class FailedCalls {
     this.failed++
     const { same, inARow } = this.limits
     if (same > 0 && times >= same)
-      return `the same tool call failed ${times} times with none succeeding in between: ${words}`
+      return times === 1
+        ? `a tool call failed: ${words}`
+        : `the same tool call failed ${times} times with none succeeding in between: ${words}`
     if (inARow > 0 && this.failed >= inARow)
-      return `${this.failed} tool calls failed in a row: ${this.summary()}`
+      return this.failed === 1
+        ? `a tool call failed: ${words}`
+        : `${this.failed} tool calls failed in a row: ${this.summary()}`
     return null
   }
 

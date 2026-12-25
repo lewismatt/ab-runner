@@ -323,19 +323,24 @@ describe("requests it leaves alone", () => {
     await w.runner.idle()
   })
 
-  it("says once that a run had already ended, and changes nothing else", async () => {
+  it("says that a run had already ended, once per request, and changes nothing else", async () => {
     const w = await setup({ mode: "exit" })
     await w.runner.handle(await requestRun(w))
     await w.runner.idle()
     const before = (await thread(w)).message
+    // Two requests waiting together share an answer; a redelivered one has it.
+    const first = await requestCancel(w)
+    const second = await requestCancel(w)
+    expect(await w.runner.cancel(first)).toBe("ended")
+    expect(await w.runner.cancel(second)).toBe("ignored")
+    expect(await w.runner.cancel(first)).toBe("ignored")
     expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
-    expect(await w.runner.cancel(await requestCancel(w))).toBe("ignored")
     const t = await thread(w)
     expect(t.message.labels).toEqual(before.labels)
     expect(t.message.task?.state).toBe(before.task?.state)
     expect(
       replies(t, "run-status").filter((r) => r.labels.status === "refused")
-    ).toHaveLength(1)
+    ).toHaveLength(2)
   })
 })
 
@@ -478,10 +483,12 @@ describe("a claim an ended run left behind (ABR-37)", () => {
     expect((await thread(w)).message.task?.state).toBe("claimed")
   })
 
-  it("says once when it ends if another machine made it", async () => {
+  it("says when it ends if another machine made it, once per request", async () => {
     const w = await leftHeld({ claim: "elsewhere" })
     const until = (await thread(w)).message.task?.claim?.until
-    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    const asked = await requestCancel(w)
+    expect(await w.runner.cancel(asked)).toBe("ended")
+    expect(await w.runner.cancel(asked)).toBe("ended")
     expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
     const t = await thread(w)
     expect(t.message.task?.state).toBe("claimed")
@@ -489,8 +496,8 @@ describe("a claim an ended run left behind (ABR-37)", () => {
     const refused = replies(t, "run-status").filter(
       (r) => r.labels.status === "refused"
     )
-    expect(refused).toHaveLength(1)
-    expect(refused[0].text).toContain(until)
+    expect(refused).toHaveLength(2)
+    for (const { text } of refused) expect(text).toContain(until)
   })
 
   it("leaves another agent's claim alone", async () => {
@@ -537,7 +544,7 @@ describe("a claim an ended run left behind (ABR-37)", () => {
     expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
     expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
     const t = await expectUntouched(w)
-    expect(await statuses(w)).toEqual(["started", "refused"])
+    expect(await statuses(w)).toEqual(["started", "refused", "refused"])
     expect(
       replies(t, "run-status").find((r) => r.labels.status === "refused")?.text
     ).toContain(until)

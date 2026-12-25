@@ -372,6 +372,14 @@ describe("the run brief", () => {
       const { writes } = await handOff(team, `echo '{"message":"x"}'; return 1`)
       expect(writes).toBe("")
     })
+
+    boardTest.for(["null", "", SHA.slice(0, 12)])(
+      "writes nothing when GitHub names no full commit (%s)",
+      async (head, { team }) => {
+        const { writes } = await handOff(team, `echo '${head}'`)
+        expect(writes).toBe("")
+      }
+    )
   })
 
   boardTest(
