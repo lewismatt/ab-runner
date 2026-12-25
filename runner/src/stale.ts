@@ -8,7 +8,8 @@
  *
  * A run whose label someone else moved to an ended state meanwhile, with no
  * closing reply from the runner, still has its claim: that one is settled the
- * same way and keeps the label it has (ABR-34).
+ * same way and keeps the label it has (ABR-34). It is left alone when the claim
+ * was made elsewhere (ABR-37).
  */
 import {
   formatRunLabel,
@@ -28,6 +29,7 @@ import {
   type MessageView,
   type RunnerBoard,
 } from "./board"
+import { freeLeftClaim, leftUnclosed, runHasEnded } from "./left-claim"
 import type { Transcripts } from "./transcripts"
 
 /** The states a run is live in: a `run` label left in one names a run nobody is settling. */
@@ -37,28 +39,8 @@ export const LIVE_RUN_STATES: readonly RunState[] = [
   "limited",
 ]
 
-/** The states a run has ended in. */
-const ENDED_RUN_STATES: readonly RunState[] = [
-  "finished",
-  "failed",
-  "stopped",
-  "cancelled",
-]
-
-/**
- * Whether a task is still claimed as the harness of a run its label says has
- * ended (ABR-34). `settleStaleRun` then checks that the runner never closed
- * it: a run an admin stopped keeps its claim, and has its session reply.
- */
-export function endedButHeld(root: MessageView, label: RunLabel): boolean {
-  return (
-    ENDED_RUN_STATES.includes(label.state) &&
-    root.task?.state === "claimed" &&
-    claimedAs(root.task.claim?.actor, label.harness)
-  )
-}
-
-type StaleOutcome = "settled" | "relabelled" | "skipped"
+/** `kept`: the run's harness holds the task with a claim made elsewhere, so nothing was changed. */
+type StaleOutcome = "settled" | "relabelled" | "skipped" | "kept"
 
 /**
  * A run whose `kind=session` reply is posted while its `run` label still reads
@@ -115,15 +97,10 @@ export async function settleStaleRun(
   const cancelled = replies.some(
     (r) => !r.deleted && options.cancels?.(r) === true
   )
-  // Someone else's hand moved the label: it stays as they left it.
-  const over = ENDED_RUN_STATES.includes(label.state)
-  if (
-    over &&
-    (!endedButHeld(message, label) ||
-      !runReplies.some((r) => r.labels.status === "started") ||
-      runReplies.some((r) => r.labels.kind === "session"))
-  )
-    return "skipped"
+  // Someone else's hand moved the label: it stays as they left it. An admin's
+  // Stop keeps the claim too, but has its session reply.
+  const over = runHasEnded(label)
+  if (over && !leftUnclosed(message, label, replies)) return "skipped"
   const ended =
     cancelled || label.state === "cancelled" ? "cancelled" : "stopped"
   const reason =
@@ -137,6 +114,11 @@ export async function settleStaleRun(
   if (await relabelFromSession(board, taskId, label, runReplies))
     return "relabelled"
 
+  // After an ended run the harness's claim may be another session's, made on
+  // another machine: release first, and leave everything alone when that fails.
+  if (over && (await freeLeftClaim(board, message, label))?.outcome !== "freed")
+    return "kept"
+
   // The claim, if the harness still holds it, and its `wip`. Clear `wip`
   // before releasing: once the claim is back, the next claimant can publish
   // its own `wip` at once, and no label condition can tell identical values
@@ -146,7 +128,7 @@ export async function settleStaleRun(
   const heldByHarness =
     task?.state === "claimed" && claimedAs(task.claim?.actor, label.harness)
   const heldByOther = task?.state === "claimed" && !heldByHarness
-  if (message.labels.wip === label.harness && !heldByOther) {
+  if (!over && message.labels.wip === label.harness && !heldByOther) {
     await board
       .labelAs(label.harness, taskId, {}, ["wip", "wip-until"], {
         run: current,
@@ -157,9 +139,10 @@ export async function settleStaleRun(
         if (!isBoardError(error, "label_conflict")) throw error
       })
   }
-  const released = heldByHarness
-    ? (await board.claims.release(taskId, label.harness)) === "ok"
-    : false
+  const released =
+    over ||
+    (heldByHarness &&
+      (await board.claims.release(taskId, label.harness)) === "ok")
 
   const statuses = runReplies.filter((r) => r.labels.kind === "run-status")
   if (!statuses.some((r) => r.labels.status === ended))

@@ -103,6 +103,11 @@ runner was off is handled when it starts. On the runner's own machine,
 uncommitted work stays in the task's worktree. Stop and replies to a run still
 go only through the live view.
 
+The same request frees a task that a run still holds after it has ended. The
+board lets only the holder of a claim release it, so the runner that made the
+claim gives it back. It can't free a task claimed on another machine: it says so
+on the thread, with the time that claim ends.
+
 ## Merging an approved pull request
 
 When an admin approves a task in the app, the app asks the runner to merge the

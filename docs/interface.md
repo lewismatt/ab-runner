@@ -258,10 +258,16 @@ Defined in `@ab-runner/protocol/runs/records` and
     stage it was in, unless the agent had already settled it.
   - A `requested` or `queued` run never starts: the label moves to `cancelled`
     and the runner posts `status=cancelled`.
-  - A run that has already ended gets one `status=refused` reply saying so, and
-    nothing else changes. Repeating a request does nothing more.
+  - A run that has already ended but whose harness still holds the task gives
+    the claim back: the runner releases it, clears `wip` and `wip-until`, posts
+    `status=cancelled`, and leaves the label's ended state as it is. A run it
+    never closed also gets its session reply. If the claim was made elsewhere,
+    one `status=refused` reply says when it ends, and nothing else changes.
+  - Any other run that has already ended gets one `status=refused` reply saying
+    so, and nothing else changes. Repeating a request does nothing more.
   - A request made while the runner is off is handled on its next start, for a
-    run whose label is still live, `requested` or `queued`.
+    run whose label is still live, `requested` or `queued`, and for an ended one
+    that still holds its task.
   - A runner from before this record ignores it. No `cancelled` status and an
     unchanged label mean that the runner is off or too old.
 - **Status replies (`kind=run-status`):** posted by the runner as the run moves
@@ -577,9 +583,10 @@ sessions/<threadId>/<run>.jsonl.gz
   status, session and label say `cancelled` instead. A run whose label already
   reads as ended, with a `started` status but no `kind=session` reply, is
   settled the same way if its harness still holds the claim, and keeps its
-  label. If no claim token is
-  available, the run is still settled and the
-  session reply notes that the task stays claimed until its lease expires.
+  label; if no claim token is available, that claim may be another machine's,
+  so nothing changes. A run whose label is live is settled even without a claim
+  token, and the session reply notes that the task stays claimed until its lease
+  expires.
 - During startup recovery, a runner with a Sandbox host also lists Sandboxes
   tagged with its `machine` and stops and deletes any active Sandbox tagged
   `owner=ab-runner` and `machine=<this machine>` whose `run` tag is not live in
