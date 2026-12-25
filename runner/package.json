@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@ab-runner/protocol": "workspace:*",
-    "@vercel/blob": "2.9.0",
-    "@vercel/board": "0.87.1",
+    "@vercel/blob": "3.0.1",
+    "@vercel/board": "0.88.0",
     "@vercel/sandbox": "5.4.1",
     "tsx": "^4.23.16"
   },
