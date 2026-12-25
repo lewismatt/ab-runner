@@ -41,6 +41,12 @@ import { sandboxExecutor } from "./endpoints/sandbox"
 import type { Transcripts } from "./transcripts"
 import { buildRunPrompt, latestSummary, runBranch } from "./prompt"
 import type { PrOpen } from "./area"
+import {
+  FAILED_CALL_LIMITS,
+  FailedCalls,
+  type FailedCallLimits,
+} from "./failed-calls"
+import type { SessionEventBody } from "@ab-runner/protocol/runs/session-events"
 import type { RegistryProject } from "./registry"
 import {
   planWorktree,
@@ -124,6 +130,8 @@ export type RunDeps = {
   minRenewMs?: number
   /** A run with no output this long is stopped and reported (§14.3: 45 minutes). */
   idleMs: number
+  /** When a task's run stops because its tool calls keep failing (ABR-36). */
+  failedCallLimits?: FailedCallLimits
   /** How long a stopped CLI gets to exit before it is killed. */
   killGraceMs: number
   /** Answers the local branch it checked out; nothing means `plan.branch`. */
@@ -276,6 +284,7 @@ export class Run {
   private child: ChildProcess | null = null
   private runLabel: string
   private stopReason: string | null = null
+  private readonly failedCalls: FailedCalls
   /** Said in the started status when the board tools couldn't be given to the run (ABR-09). */
   private toolsWarning = ""
   /** Said in the started status when the run's endpoint couldn't be checked (ABR-35). */
@@ -311,9 +320,11 @@ export class Run {
       log: () => {},
       transcripts: null,
       reservePaid: async () => true,
+      failedCallLimits: FAILED_CALL_LIMITS,
       ...deps,
       teardown: deps.teardown ?? realTeardown({ exec: deps.docker }),
     } as Run["deps"]
+    this.failedCalls = new FailedCalls(deps.failedCallLimits)
     this.id = input.request.run
     this.runLabel = labelFor(input.request, deps.machine, "requested")
   }
@@ -361,6 +372,19 @@ export class Run {
       this.deps.killGraceMs
     )
     this.killTimer.unref?.()
+  }
+
+  /** Stops a task's run that is stuck on failing tool calls (ABR-36). In a chat, a person is there to see it. */
+  private countFailures(event: SessionEventBody): void {
+    if (this.input.chat || this.stopReason) return
+    const reason = this.failedCalls.record(event)
+    if (!reason) return
+    this.sessionLog?.write({
+      type: "status",
+      state: "stopped",
+      text: "Its tool calls kept failing",
+    })
+    this.stop(reason)
   }
 
   private async status(status: RunStatus, text: string): Promise<void> {
@@ -793,7 +817,10 @@ export class Run {
           /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(out.session)
         )
           this.sessionId = out.session
-        for (const event of out.events) log.write(event)
+        for (const event of out.events) {
+          log.write(event)
+          this.countFailures(event)
+        }
         if (out.partial) log.partial(out.partial)
         if (out.turnEnd) {
           const end = out.turnEnd

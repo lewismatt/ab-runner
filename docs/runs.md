@@ -78,6 +78,18 @@ the question is open. The answer puts the task back at the stage it was in, and
 the next run's brief has the question and the answer. An answer does not start a
 run by itself.
 
+## When tool calls keep failing
+
+An agent whose tools don't work, such as a signed-out CLI, can go on trying and
+spend tokens with no way forward. The runner counts failed tool calls and stops
+a task's run after 20 in a row, or after the same call fails 6 times, and frees
+the task. Any call that succeeds starts the count over, and a command that fails
+without printing anything, like a search with no match, isn't counted. The run's
+stopped reply and session reply name the calls that failed and how often. Both
+limits can be changed or turned off
+([configuration](configuration.md#runs)). Chats aren't stopped,
+because a person is there.
+
 ## Cancelling a run
 
 An admin can cancel a run in two ways: from the live view, which needs a direct

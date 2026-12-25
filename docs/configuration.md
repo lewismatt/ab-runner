@@ -33,6 +33,8 @@ from the board.
 | `RUNNER_IDLE_MINUTES` | `45` | Minutes without output before a run is stopped. A run whose agent ends its turn early doesn't wait this long ([runs.md](runs.md)) |
 | `RUNNER_GRACE_SECONDS` | `7200` with `compose.yaml`, `30` in the bare image, unset on a host (wait for the runs to end) | On SIGTERM, how long until the runner exits. The last 45 seconds go to stopping and settling the runs still going, so with 45 or less they are stopped at once |
 | `RUNNER_PORTABLE` | `on` in the image, unset on a host | `on` skips the per-run bubblewrap boxes: the container is the boundary ([isolation](install.md#isolation-plainly)) |
+| `RUNNER_MAX_FAILED_CALLS` | `20` | Failed tool calls in a row, with none succeeding in between, before a task's run is stopped; `0` for no limit |
+| `RUNNER_MAX_SAME_FAILED_CALLS` | `6` | The same, for one call repeated with the same input; `0` for no limit |
 
 ## Output and live view
 
