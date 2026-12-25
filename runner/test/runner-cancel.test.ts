@@ -2,7 +2,7 @@
 import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   runStatusLabels,
   sessionLabels,
@@ -461,6 +461,64 @@ describe("a claim an ended run left behind (ABR-37)", () => {
     await w.memory.team.as("grok").tasks.claim(w.taskId)
     expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
     expect((await thread(w)).message.task?.claim?.actor).toContain("grok")
+  })
+
+  /** A run that never closed, its label moved by hand, on a task claimed on another machine. */
+  const unclosedElsewhere = async () => {
+    const w = await setup({ mode: "exit" })
+    await requestRun(w)
+    const { team, board } = w.memory
+    const { task } = await team.as(w.harness).tasks.claim(w.taskId)
+    await team.as(w.harness).label(w.taskId, {
+      set: {
+        run: label(w, "stopped"),
+        wip: w.harness,
+        "wip-until": "2026-12-26T00:00:00.000Z",
+      },
+    })
+    await board.reply(w.taskId, "Run started.", runStatusLabels(RUN, "started"))
+    return { w, until: task.task!.claim!.until }
+  }
+
+  /** The other machine's claim and marks, and the run's own label, as they were. */
+  const expectUntouched = async (w: World) => {
+    const t = await thread(w)
+    expect(t.message.task?.state).toBe("claimed")
+    expect(t.message.labels).toMatchObject({
+      run: label(w, "stopped"),
+      wip: w.harness,
+      "wip-until": "2026-12-26T00:00:00.000Z",
+    })
+    expect(replies(t, "session")).toHaveLength(0)
+    return t
+  }
+
+  it("changes nothing for a run never closed if another machine made the claim", async () => {
+    const { w, until } = await unclosedElsewhere()
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    const t = await expectUntouched(w)
+    expect(await statuses(w)).toEqual(["started", "refused"])
+    expect(
+      replies(t, "run-status").find((r) => r.labels.status === "refused")?.text
+    ).toContain(until)
+  })
+
+  it("leaves such a claim alone on start", async () => {
+    const { w } = await unclosedElsewhere()
+    await w.runner.recover()
+    await expectUntouched(w)
+    expect(await statuses(w)).toEqual(["started"])
+  })
+
+  it("says it freed the task even if the labels can't be cleared", async () => {
+    const w = await leftHeld()
+    vi.spyOn(w.memory.board, "labelAs").mockRejectedValueOnce(
+      new Error("offline")
+    )
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("freed")
+    expect((await thread(w)).message.task?.state).toBe("ready")
+    expect(await statuses(w)).toEqual(["started", "cancelled"])
   })
 
   it("closes a run whose label was moved by hand, and frees its task", async () => {

@@ -48,12 +48,7 @@ import type {
 } from "@ab-runner/protocol/runs/usage"
 import { sweepLeftovers, type LeftoverResult } from "./teardown"
 import { maskText } from "./mask"
-import {
-  endedButHeld,
-  LIVE_RUN_STATES,
-  relabelFromSession,
-  settleStaleRun,
-} from "./stale"
+import { LIVE_RUN_STATES, relabelFromSession, settleStaleRun } from "./stale"
 import type { PrOpen } from "./area"
 import { DEFAULT_REGISTRY_TTL_MS, followBoard, RegistryCache } from "./feed"
 import { AutoReviewer } from "./auto-review"
@@ -499,13 +494,13 @@ export class Runner {
       leftUnclosed(root, label, replies)
     ) {
       // Nothing here runs it: an earlier runner left it, and startup couldn't settle it.
-      await settleStaleRun(board, taskId, label, {
+      const outcome = await settleStaleRun(board, taskId, label, {
         now: this.options.now,
         reason: `an admin cancelled the run, which ${machine} was no longer running`,
         cancels: (reply) => reply.id === message.id,
         transcripts: this.options.transcripts,
       })
-      return "cancelled"
+      if (outcome !== "kept") return "cancelled"
     }
     const left = await this.freeLeft(root, label, replies)
     if (left) return left === "freed" ? "freed" : "ended"
@@ -538,7 +533,9 @@ export class Runner {
     replies: readonly MessageView[]
   ): Promise<"freed" | "kept" | null> {
     const { board, machine } = this.options
-    const left = await freeLeftClaim(board, root, label)
+    const left = await freeLeftClaim(board, root, label, (line) =>
+      this.log(line)
+    )
     if (!left) return null
     const { run, harness } = label
     if (left.outcome === "freed") {
@@ -551,7 +548,7 @@ export class Runner {
       return "freed"
     }
     this.log(`can't free ${root.id}: its claim wasn't made here`)
-    const text = `Not freed: ${harness} holds this task with a claim that ${machine} didn't make, so only its holder can release it. It ends at ${left.until}.`
+    const text = `Not freed: run ${run} has ended, and ${harness} holds this task with a claim that ${machine} didn't make, so only its holder can release it. It ends at ${left.until}.`
     if (!replies.some((r) => !r.deleted && r.text === text))
       await board.reply(root.id, text, runStatusLabels(run, "refused"))
     return "kept"
@@ -950,7 +947,7 @@ export class Runner {
           })?.run === label.run
         if (
           LIVE_RUN_STATES.includes(label.state) ||
-          endedButHeld(task, label)
+          endedButClaimed(task, label)
         ) {
           if (this.runs.has(label.run)) continue // this process's own run
           await settleStaleRun(this.options.board, task.id, label, {
