@@ -347,9 +347,6 @@ describe("the WIP limit (AB-116)", () => {
     const w = await setup({
       mode: "exit",
       taskLabels: { area: "ui", stage: "review", review: "agent" },
-      runner: {
-        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
-      },
     })
     await busyTask(w)
     await w.memory.team.as("codex").reply(w.taskId, {

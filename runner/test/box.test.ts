@@ -11,7 +11,8 @@ import { join } from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
 import { boxArgs, writableDirs } from "../src/harness/box"
 import { bwrapPath } from "../src/harness/shared"
-import { checkGitHubCli } from "../src/github"
+import { codexAdapter } from "../src/harness/codex"
+import { signInCheck } from "../src/sign-ins"
 
 const HOME = "/home/agent"
 const LOGS = `${HOME}/.local/state/ab-runner/runs`
@@ -221,27 +222,34 @@ describe.skipIf(!bwrap)("the box under bubblewrap (AB-101)", () => {
     expect(existsSync(join(logs, "worktrees"))).toBe(false)
   })
 
-  it("lets gh use its login inside the review box with read-only configuration", async () => {
+  it("checks sign-ins as the run has them: read-only logins, no runner logs, a board sign-in it can refresh (ABR-35)", async () => {
     const bin = join(home, "bin")
-    const config = join(home, ".config/gh")
-    mkdirSync(bin, { recursive: true })
-    mkdirSync(config, { recursive: true })
-    writeFileSync(join(config, "hosts.yml"), "fake login")
-    writeFileSync(
-      join(bin, "gh"),
-      `#!/bin/sh
-[ "$1" = --version ] && exit 0
+    const cli = join(home, ".local/share/com.vercel.cli")
+    for (const dir of [bin, cli, join(home, ".config/gh")])
+      mkdirSync(dir, { recursive: true })
+    writeFileSync(join(home, ".config/gh/hosts.yml"), "fake login")
+    const tool = (name: string, script: string) =>
+      writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 })
+    tool(
+      "gh",
+      `[ "$1" = --version ] && exit 0
 [ -r "$HOME/.config/gh/hosts.yml" ] || exit 1
 [ ! -w "$HOME/.config/gh/hosts.yml" ] || exit 1
-[ ! -e "$HOME/.local/state/ab-runner/runs/r_0000000000.jsonl" ] || exit 1
-`,
-      { mode: 0o700 }
+[ ! -e "$HOME/.local/state/ab-runner/runs/r_0000000000.jsonl" ]`
     )
-    const result = await checkGitHubCli(
-      { HOME: home, PATH: bin },
-      { command: "/usr/bin/bwrap", runner: logs }
+    tool("vercel", `echo x > "$HOME/.local/share/com.vercel.cli/auth"`)
+    tool("codex", `echo x > "$HOME/.codex/refreshed"`)
+    const check = signInCheck({
+      env: {
+        HOME: home,
+        PATH: `${bin}:/usr/bin:/bin`,
+        RUNNER_TEAM: "example-team",
+      },
+      logDir: logs,
+    })
+    expect(await check({ ...codexAdapter(), bwrap: "/usr/bin/bwrap" })).toEqual(
+      { ok: true }
     )
-    expect(result.ok).toBe(true)
   })
 })
 

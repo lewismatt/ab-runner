@@ -323,7 +323,6 @@ describe("board API volume and registry caching (ABR-16)", () => {
       slots: 2,
       runner: {
         now: () => new Date(clock.ms),
-        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
       },
     })
     const { team, board } = w.memory
@@ -552,9 +551,6 @@ describe("board API volume and registry caching (ABR-16)", () => {
     const w = await setup({
       mode: "exit",
       slots: 2,
-      runner: {
-        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
-      },
     })
     const { team, board } = w.memory
     await team.as(ADMIN).post("agent-board/projects", {
@@ -616,7 +612,6 @@ describe("board API volume and registry caching (ABR-16)", () => {
       runner: {
         now: () => new Date(clock.ms),
         registryTtlMs: 15 * 60_000,
-        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
       },
     })
     const { team, board } = w.memory
@@ -813,7 +808,6 @@ describe("HTTP-level board-API volume measurement (ABR-16)", () => {
         },
         retryMs: 50,
         usageStore,
-        checkGitHubCli: async () => ({ ok: true, message: "authenticated" }),
       })
 
       loop = runner.start()

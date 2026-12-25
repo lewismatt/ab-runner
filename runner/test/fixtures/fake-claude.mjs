@@ -3,8 +3,10 @@
 // behaves as FAKE_MODE says.
 //
 // - replay: everything, then waits for stdin to close (the real CLI's way)
-// - exit:   everything, then exits 0 without waiting
-// - gate:   everything but the result, waits for the file FAKE_GATE, then the result
+// - exit:   everything but the result, then exits 0: the CLI is gone with its
+//           turn unended, so the run just ends (no carry-on, ABR-34)
+// - gate:   everything but the result, waits for the file FAKE_GATE, then the
+//           result, or exits as above when the file says "exit"
 // - silent: nothing at all, and waits
 //
 // FAKE_BACKGROUND=<file> first starts a server in its own session, as an
@@ -13,7 +15,13 @@
 // server itself (`listening: true`), so a test needn't probe a port the run's
 // teardown may already have closed. FAKE_EXIT_CODE sets exit's code.
 import { spawn } from "node:child_process"
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs"
 import { connect } from "node:net"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -66,20 +74,26 @@ let first = true
 input.on("line", async (line) => {
   if (!first) return
   first = false
-  if (process.env.FAKE_PROMPT_OUT)
+  if (process.env.FAKE_PROMPT_OUT) {
     writeFileSync(process.env.FAKE_PROMPT_OUT, line)
+    // Every turn's prompt, one JSON string a line.
+    appendFileSync(
+      process.env.FAKE_PROMPT_OUT + ".all",
+      JSON.stringify(JSON.parse(line).message.content) + "\n"
+    )
+  }
   if (mode === "silent") return
   for (const l of before) process.stdout.write(`${l}\n`)
   if (mode === "gate") {
     while (!existsSync(process.env.FAKE_GATE))
       await new Promise((r) => setTimeout(r, 10))
   }
-  for (const l of result) process.stdout.write(`${l}\n`)
   if (
     mode === "exit" ||
     (mode === "gate" &&
       readFileSync(process.env.FAKE_GATE, "utf8").trim() === "exit")
   )
     process.exit(Number(process.env.FAKE_EXIT_CODE ?? 0))
+  for (const l of result) process.stdout.write(`${l}\n`)
 })
 input.on("close", () => process.exit(0))

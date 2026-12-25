@@ -29,6 +29,12 @@
    feed reconnects, and periodic 15-minute reconciliation clear the skip cache
    so missed activity recovers; in-flight scans never re-cache invalidated
    tasks.
+   For a run on this machine it then checks that the board CLI, GitHub's and
+   the harness's own are signed in, with the environment and in the box the run
+   gets. If one isn't, it refuses the run without claiming the task, and the
+   reply names what failed and the fix. A failed probe is tried once more, and a
+   passing check is reused for five minutes. Sign-ins on another endpoint aren't
+   checked, and the run's started status says so. Chats aren't checked.
 5. It claims the task for the harness, makes a worktree on the task's branch
    and writes a brief: the task and the command that reads its thread, the
    latest review, the questions a person has answered, how to hand off or ask a
@@ -42,9 +48,26 @@
    the tools aren't available instead, and so does the run's started status.
 6. It starts the CLI and streams its output to the run's log and, over the
    tailnet, to the board's live view.
-7. When the agent hands off, or stops, the runner records the session on the
+7. If the agent ends its turn with the task unfinished, the runner tells it to
+   carry on (see "When an agent stops early").
+8. When the agent hands off, or stops, the runner records the session on the
    thread, uploads the transcript, and cleans up (sweeping only the finished
    task's worktree ledger entry; startup and hourly sweeps check the rest).
+
+## When an agent stops early
+
+An agent can end its turn with no handoff, no verdict and no question. Nobody
+may be there to reply, so the runner tells it to carry on, in the same session,
+and says so on the thread. If the task is still unfinished after two such
+messages, the runner stops the run and frees the task at once. A reply someone
+sends from the live view goes first and starts the count over.
+
+A run whose subscription reaches its usage limit is stopped and its task freed
+at once too, because usage can take hours to come back. A chat holds no task, so
+it waits for a reply in both cases, up to `RUNNER_IDLE_MINUTES`.
+
+When the runner starts, it also frees a task it still holds for a run whose
+`run` label someone else set to an ended state meanwhile.
 
 ## Asking a person
 

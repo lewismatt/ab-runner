@@ -1,7 +1,4 @@
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
-import { homedir } from "node:os"
-import { boxArgs } from "./harness/box"
 import type { Env } from "./exec"
 
 export function reviewGitHubEnv(base: Env): Env {
@@ -13,20 +10,6 @@ export function reviewGitHubEnv(base: Env): Env {
   }
   delete env.GH_DEBUG
   return env
-}
-
-/** Only the exit status is used. CLI output can contain account or token data. */
-function succeeds(command: string, args: string[], env: Env) {
-  return new Promise<boolean>((resolve) => {
-    const child = spawn(command, args, {
-      env: env as NodeJS.ProcessEnv,
-      stdio: "ignore",
-      timeout: 15_000,
-      killSignal: "SIGKILL",
-    })
-    child.on("error", () => resolve(false))
-    child.on("close", (code) => resolve(code === 0))
-  })
 }
 
 export type CommandResult = {
@@ -65,42 +48,6 @@ export function runCommand(
       })
     )
   })
-}
-
-/** Reports the agent user's login without reading or exporting a stored token. */
-export async function checkGitHubCli(
-  base: Env,
-  box?: { command: string; runner: string }
-): Promise<{ ok: boolean; message: string }> {
-  const env = reviewGitHubEnv(
-    Object.fromEntries(
-      Object.entries(base).filter(([key]) => !key.startsWith("RUNNER_"))
-    )
-  )
-  if (!(await succeeds("gh", ["--version"], env)))
-    return {
-      ok: false,
-      message:
-        "gh is missing or cannot run on the agent user's PATH. Install GitHub CLI.",
-    }
-
-  const home = env.HOME ?? homedir()
-  const runner = box && existsSync(box.runner) ? box.runner : undefined
-  const args = ["api", "--hostname", "github.com", "user", "--silent"]
-  // The check has no worktree. gh uses the same read-only login as the run.
-  const ok = box
-    ? await succeeds(
-        box.command,
-        [...boxArgs({ worktree: home, runner, home }, []), "gh", ...args],
-        env
-      )
-    : await succeeds("gh", args, env)
-  return {
-    ok,
-    message: ok
-      ? "gh is installed and authenticated to github.com."
-      : `gh is installed but could not authenticate to github.com${box ? " inside the harness box" : ""}. Check the agent user's GitHub CLI login and network access.`,
-  }
 }
 
 const PR_URL =

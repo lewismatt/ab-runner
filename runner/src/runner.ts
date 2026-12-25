@@ -48,7 +48,12 @@ import type {
 } from "@ab-runner/protocol/runs/usage"
 import { sweepLeftovers, type LeftoverResult } from "./teardown"
 import { maskText } from "./mask"
-import { LIVE_RUN_STATES, relabelFromSession, settleStaleRun } from "./stale"
+import {
+  endedButHeld,
+  LIVE_RUN_STATES,
+  relabelFromSession,
+  settleStaleRun,
+} from "./stale"
 import type { PrOpen } from "./area"
 import { DEFAULT_REGISTRY_TTL_MS, followBoard, RegistryCache } from "./feed"
 import { AutoReviewer } from "./auto-review"
@@ -910,9 +915,10 @@ export class Runner {
    * checked and queued like any other (the label only points at the request;
    * the request reply is what's checked), and runs it left `running` or
    * `waiting` when it stopped without settling them, which are settled now
-   * (AB-77). A run or request an admin cancelled meanwhile ends as
-   * `cancelled` instead (ABR-30). Merges asked for meanwhile are done too
-   * (ABR-31), without holding up the start.
+   * (AB-77), as are those whose label someone moved to an ended state while
+   * the claim stayed held (ABR-34). A run or request an admin cancelled
+   * meanwhile ends as `cancelled` instead (ABR-30). Merges asked for meanwhile
+   * are done too (ABR-31), without holding up the start.
    */
   async recover(): Promise<void> {
     const registry = this.cache.current ?? (await this.refresh())
@@ -942,7 +948,10 @@ export class Runner {
             machine: this.options.machine,
             trust: this.trust(registry),
           })?.run === label.run
-        if (LIVE_RUN_STATES.includes(label.state)) {
+        if (
+          LIVE_RUN_STATES.includes(label.state) ||
+          endedButHeld(task, label)
+        ) {
           if (this.runs.has(label.run)) continue // this process's own run
           await settleStaleRun(this.options.board, task.id, label, {
             now: this.options.now,

@@ -437,7 +437,7 @@ async function checkGit(
   }
 }
 
-async function checkBoardCli(
+export async function checkBoardCli(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
   base: Env,
   env: Env
@@ -499,7 +499,7 @@ async function checkBoardCli(
   }
 }
 
-async function checkGh(
+export async function checkGh(
   succeeds: NonNullable<CheckDeps["succeeds"]>,
   env: Env,
   portable: boolean
@@ -606,7 +606,7 @@ async function checkBwrap(
   }
 }
 
-async function checkHarness(
+export async function checkHarness(
   name: string,
   succeeds: NonNullable<CheckDeps["succeeds"]>,
   base: Env,

@@ -24,7 +24,7 @@ import { transcriptRoute } from "@ab-runner/protocol/runs/transcripts"
 import { isBoardError, type RunnerBoard, type ThreadRead } from "./board"
 import type { HarnessAdapter, TurnEnd } from "./harness/types"
 import { portableMode } from "./check"
-import { checkGitHubCli } from "./github"
+import type { SignInCheck } from "./sign-ins"
 import {
   makeRunTmp,
   runTmpDir,
@@ -50,6 +50,7 @@ import {
   type WorktreePlan,
 } from "./worktree"
 import {
+  carryOnText,
   choiceRefusal,
   errorText,
   formatSessionWords,
@@ -137,7 +138,8 @@ export type RunDeps = {
   transcripts?: Transcripts | null
   /** The environment the harness starts from (the adapter trims it). */
   env?: Env
-  checkGitHubCli?: typeof checkGitHubCli
+  /** Checks the sign-ins a run on this machine needs before it claims (ABR-35); absent, nothing is checked. */
+  checkSignIns?: SignInCheck
   /** Takes down what the run left when it ends (AB-86): its processes, scratch and containers. */
   teardown?: Teardown
   /** Runs `docker` for teardown (AB-86); absent, containers are left alone (tests). */
@@ -164,13 +166,24 @@ export type RunInput = {
 
 type Exit = { code: number | null; signal: string | null; failed?: boolean }
 
+/**
+ * How often a run whose agent ended its turn with the task unsettled is told to
+ * carry on before the runner gives up and frees the task (ABR-34).
+ */
+export const MAX_CARRY_ONS = 2
+
 export type Control =
   { action: "reply"; text: string } | { action: "stop" | "cancel" }
 
 export class Run {
   private manual?: "stop" | "cancel"
   private sessionId?: string
+  /** A person's reply, for the next turn. */
   private pending?: string
+  /** The runner's own word to an agent that stopped early, for the next turn (ABR-34). */
+  private carryOn?: string
+  /** How often it was said since the run started or a person last replied. */
+  private carryOns = 0
   private waiting = false
   private wake?: () => void
   private resetIdle?: () => void
@@ -217,14 +230,17 @@ export class Run {
   private async resume() {
     this.waiting = false
     if ((await this.agentSettled()) || this.stopReason) return
+    // A board that can't be reached isn't a lost claim (the heartbeat's rule).
     const claim = this.input.chat
       ? "ok"
-      : await this.deps.board.claims.renew(
-          this.input.taskId,
-          this.harness,
-          this.deps.leaseSeconds
+      : await this.attempt("renewing before the next turn", () =>
+          this.deps.board.claims.renew(
+            this.input.taskId,
+            this.harness,
+            this.deps.leaseSeconds
+          )
         )
-    if (claim !== "ok" || this.stopReason) {
+    if ((claim ?? "ok") !== "ok" || this.stopReason) {
       this.stop("the claim was lost")
       return
     }
@@ -234,12 +250,16 @@ export class Run {
       this.stop("the run label changed")
       return
     }
-    await this.attempt("resumed reply", () =>
-      this.status("resumed", "Resumed with an admin's reply.")
-    )
+    // A person's reply goes first, and starts the count over (ABR-34).
+    const text = this.pending ?? this.carryOn
+    const words =
+      this.pending === undefined
+        ? `The agent stopped without finishing the task. The runner told it to carry on (${this.carryOns} of ${MAX_CARRY_ONS}).`
+        : "Resumed with an admin's reply."
+    if (this.pending !== undefined) this.carryOns = 0
+    this.pending = this.carryOn = undefined
+    await this.attempt("resumed reply", () => this.status("resumed", words))
     if (this.stopReason) return
-    const text = this.pending
-    this.pending = undefined
     this.resetIdle?.()
     return text
   }
@@ -258,6 +278,8 @@ export class Run {
   private stopReason: string | null = null
   /** Said in the started status when the board tools couldn't be given to the run (ABR-09). */
   private toolsWarning = ""
+  /** Said in the started status when the run's endpoint couldn't be checked (ABR-35). */
+  private signInsWarning = ""
   private settledByAgent = false
   private usageLimited = false
   private startedAt = 0
@@ -423,19 +445,20 @@ export class Run {
           fromBranch,
         })
 
-    if (request.mode === "review") {
-      const check = this.deps.checkGitHubCli ?? checkGitHubCli
-      const result = await check(
-        Object.fromEntries(
-          Object.entries(this.deps.env).filter(
-            ([key]) => !key.startsWith("RUNNER_")
-          )
-        ),
-        adapter.bwrap
-          ? { command: adapter.bwrap, runner: this.deps.logDir }
-          : undefined
+    // A run that couldn't work never claims (ABR-35). Other endpoints have
+    // sign-ins of their own, which this machine can't see.
+    if (task && this.deps.checkSignIns) {
+      const { environment } = request
+      if (
+        environment &&
+        (environment === SANDBOX || this.deps.executors?.[environment])
       )
-      if (!result.ok) return this.refuse(`Not started: ${result.message}`)
+        this.signInsWarning = ` Sign-ins on ${environment} weren't checked first.`
+      else {
+        const result = await this.deps.checkSignIns(adapter)
+        if (!result.ok)
+          return this.refuse(`Not started: on ${machine}, ${result.message}`)
+      }
     }
 
     // 3. Claim as the harness (D15), unless it was stopped while being set up
@@ -603,9 +626,10 @@ export class Run {
         if (!this.waiting || !this.sessionId || this.stopReason) break
         // A streaming CLI normally stays open until a reply closes its stdin.
         // A one-shot CLI exits after every turn, so wait here instead.
-        if (!this.pending && this.deps.adapter.input !== "once") break
+        const next = () => this.pending ?? this.carryOn
+        if (!next() && this.deps.adapter.input !== "once") break
         this.resetIdle?.()
-        if (!this.pending)
+        if (!next())
           await new Promise<void>((resolve) => {
             this.wake = resolve
           })
@@ -802,29 +826,72 @@ export class Run {
       if (!resume)
         void this.status(
           "started",
-          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.${this.toolsWarning}`
+          `Started on ${this.deps.machine} with ${adapter.name}${startedWhere(this.workspace)}, in \`${this.localBranch ?? plan.branch}\`.${this.toolsWarning}${this.signInsWarning}`
         ).catch((error) =>
           this.deps.log(`run ${this.id}: started reply: ${String(error)}`)
         )
     })
   }
 
-  /** After each turn: done if the agent settled the task; otherwise the run waits for a person. */
+  /**
+   * After each turn: done if the agent settled the task. A chat then waits for
+   * a person's reply. A task's agent is told to carry on, and once that has
+   * been said `MAX_CARRY_ONS` times, or its usage has run out, the run stops
+   * and frees the task (ABR-34): nobody may be there to reply.
+   */
   private async onTurnEnd(end: TurnEnd): Promise<void> {
     if (this.stopReason) return
-    if (await this.agentSettled()) {
+    const { settled, taskState } = await this.readSettlement()
+    if (settled) {
       this.child?.stdin?.end() // the CLI exits once its input ends
       return
     }
     if (this.deps.adapter.input === "once" && !end.ok && !end.usageLimit) return
-    if (this.stopReason || !this.sessionId) return
+    if (this.stopReason) return
+    const chat = Boolean(this.input.chat)
+    if (end.usageLimit) this.usageLimited = true
+    if (end.usageLimit && !chat) {
+      this.sessionLog?.write({
+        type: "status",
+        state: "usage_limit",
+        text: "The usage limit was reached",
+      })
+      await this.attempt("usage limit reply", () =>
+        this.status(
+          "usage-limit",
+          "The subscription's usage limit was reached, so the runner stops this run and frees the task."
+        )
+      )
+      this.stop("the subscription's usage limit was reached")
+      return
+    }
+    if (!chat && taskState !== "claimed") {
+      // Let go of without a handoff, or called off: nothing left to carry on.
+      this.stop("the run no longer holds the task")
+      return
+    }
+    if (!this.sessionId) {
+      // Nothing to resume: a one-shot CLI ends by itself, a streaming one won't.
+      if (!chat && this.deps.adapter.input !== "once")
+        this.stop("the agent stopped without finishing the task")
+      return
+    }
+    if (!chat && !this.pending) {
+      if (this.carryOns >= MAX_CARRY_ONS) {
+        this.stop(
+          `the agent stopped without finishing the task, also after the runner told it ${MAX_CARRY_ONS} times to carry on`
+        )
+        return
+      }
+      this.carryOns++
+      this.carryOn = carryOnText(this.carryOns === MAX_CARRY_ONS)
+    }
     this.waiting = true
-    if (this.pending) {
+    if (this.pending || this.carryOn) {
       if (this.deps.adapter.input !== "once") this.child?.stdin?.end()
       return
     }
     if (end.usageLimit) {
-      this.usageLimited = true
       this.sessionLog?.write({
         type: "status",
         state: "usage_limit",
@@ -840,17 +907,10 @@ export class Run {
     this.sessionLog?.write({
       type: "status",
       state: "waiting",
-      text: this.input.chat
-        ? "Waiting for your reply."
-        : "The turn ended and the task is still claimed.",
+      text: "Waiting for your reply.",
     })
     await this.setRunState("waiting")
-    await this.status(
-      "waiting",
-      this.input.chat
-        ? "Waiting for your reply."
-        : `Waiting for input: the agent stopped without handing off. The runner stops the run after ${minutes(this.deps.idleMs)} minutes with no output.`
-    )
+    await this.status("waiting", "Waiting for your reply.")
   }
 
   private async readSettlement(): Promise<{

@@ -1,6 +1,6 @@
 /** Cancelling a run from the board (ABR-30): an admin's `kind=run-cancel` reply. */
 import { cancelRequestReply } from "@ab-runner/protocol/runs/request"
-import { existsSync } from "node:fs"
+import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
@@ -82,10 +82,17 @@ describe("a run going on this machine", () => {
     await following
   })
 
-  it("stops while it waits for input", async () => {
-    const w = await setup({ mode: "replay" })
+  it("stops in a turn the runner asked for (ABR-34)", async () => {
+    const w = await setup({ mode: "gate", harness: "codex" })
+    const { board } = w.memory
+    const reply = board.reply.bind(board)
+    board.reply = async (id, text, labels) => {
+      if (labels.status === "resumed") rmSync(w.env.FAKE_GATE) // the next turn hangs
+      return reply(id, text, labels)
+    }
+    writeFileSync(w.env.FAKE_GATE, "")
     await w.runner.handle(await requestRun(w))
-    await until(async () => (await statuses(w)).includes("waiting"))
+    await until(async () => (await statuses(w)).includes("resumed"))
     expect(await w.runner.cancel(await requestCancel(w))).toBe("cancelled")
     await w.runner.idle()
     await expectReady(w)
