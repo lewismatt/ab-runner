@@ -60,14 +60,41 @@ drains: the runner starts no new run and exits once the runs going have
 ended, and `compose.yaml` gives that a long grace period before Docker
 kills it.
 
+### From a locally built image back to the published one
+
+While `AB_RUNNER_IMAGE` is set, Compose runs that image whatever
+`AB_RUNNER_VERSION` says, and a pull brings no new release. To go back:
+
+1. Remove `AB_RUNNER_IMAGE` from `.env`, and `unset AB_RUNNER_IMAGE` if your
+   shell exports it. Remove `AB_RUNNER_VERSION` too to follow `latest`, or set
+   it to the release you want, such as `0.2.8`.
+2. If the checkout you built from has moved past that release, take the
+   release's `compose.yaml`: `git fetch --tags && git checkout v0.2.8`.
+3. Pull and recreate. The runs going finish first:
+
+   ```sh
+   docker compose pull && docker compose up -d
+   ```
+
+4. Check that the image is `ghcr.io/lewismatt/ab-runner` and the version is the
+   one you expect:
+
+   ```sh
+   docker compose images
+   docker compose run --rm ab-runner --version
+   ```
+
+Sign-ins, clones and run logs stay in the `ab-runner-home` volume. For a second
+runner, give each command its `-p` project name.
+
 ## Files and diffs from the container
 
 With push output, the board app shows a run's output but can't open its files,
 diffs or artifacts, because those stay on the machine. To let your tailnet
 devices read them, turn on the `files` service in `compose.yaml` and point the
 host's Tailscale at it. It is off until you do. Output stays `push`, and no port
-is published. It needs release 0.2.4 or later, with that release's
-`compose.yaml`.
+is published. It needs release 0.2.8 or later, the first published
+with the `files` service, and that release's `compose.yaml`.
 
 1. Add these to `.env`, with your board app's exact origin:
 
@@ -149,6 +176,8 @@ separate from the first runner's, no ports are published by either, and
 each machine name is picked per run on the board. Before a release
 publishes an image, build one locally and point `AB_RUNNER_IMAGE` at it:
 `docker build -f runner/Dockerfile -t ab-runner:dev .` from a checkout.
+Once a release has what you built it for,
+[go back to the published image](#from-a-locally-built-image-back-to-the-published-one).
 
 ## Isolation, plainly
 
@@ -178,7 +207,7 @@ curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/main/install.sh
 Or pin an exact version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.2.2/install.sh | sh -s -- v0.2.2
+curl -fsSL https://raw.githubusercontent.com/lewismatt/ab-runner/v0.2.8/install.sh | sh -s -- v0.2.8
 ```
 
 Each install verifies the release's SHA256 checksum and selects the version
@@ -200,7 +229,7 @@ Re-run the installer to upgrade; running services keep their version until
 drained and restarted, and previous versions stay on disk for rollback:
 
 ```sh
-ln -sfnT "$HOME/.local/lib/ab-runner/0.1.1/runner/src/main.mjs" "$HOME/.local/bin/ab-runner"
+ln -sfnT "$HOME/.local/lib/ab-runner/0.2.2/runner/src/main.mjs" "$HOME/.local/bin/ab-runner"
 ab-runner --version
 ```
 
