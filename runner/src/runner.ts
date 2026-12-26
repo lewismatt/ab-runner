@@ -450,8 +450,8 @@ export class Runner {
    * ignored. A run going here is stopped and settles itself: the claim goes
    * back and the task is Ready again at its stage. One that hasn't started
    * is dropped. A run that already ended gives back a claim it left (ABR-37),
-   * and otherwise gets one reply saying so. Also works while draining. A
-   * failed board call throws, and asking again tries again.
+   * and otherwise each request gets one reply saying so. Also works while
+   * draining. A failed board call throws, and asking again tries again.
    */
   async cancel(
     message: MessageView
@@ -514,9 +514,11 @@ export class Runner {
       if (outcome !== "kept") return "cancelled"
     }
     // Each request is answered once: one refusal covers those made before it.
-    const refused = replies
-      .slice(replies.findIndex((r) => r.id === message.id) + 1)
-      .some((r) => isAnswer(r, run, "refused"))
+    // A read that misses this request can't show its answer, so it gets one.
+    const asked = replies.findIndex((r) => r.id === message.id)
+    const refused =
+      asked >= 0 &&
+      replies.slice(asked + 1).some((r) => isAnswer(r, run, "refused"))
     const left = await this.freeLeft(root, label, refused)
     if (left) return left === "freed" ? "freed" : "ended"
     // Nothing to say after a cancel that worked, whenever it was asked for.

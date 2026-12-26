@@ -46,12 +46,12 @@
     "micromark-extension-gfm-task-list-item": "^2.1.0"
   },
   "peerDependencies": {
-    "@vercel/board": "0.87.1"
+    "@vercel/board": "0.88.0"
   },
   "devDependencies": {
     "@types/mdast": "^4.0.4",
     "@types/node": "^24.19.5",
-    "@vercel/board": "0.87.1",
+    "@vercel/board": "0.88.0",
     "typescript": "~6.0.3"
   },
   "peerDependenciesMeta": {

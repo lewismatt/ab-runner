@@ -342,6 +342,19 @@ describe("requests it leaves alone", () => {
       replies(t, "run-status").filter((r) => r.labels.status === "refused")
     ).toHaveLength(2)
   })
+
+  it("answers a request the thread read doesn't show yet", async () => {
+    const w = await setup({ mode: "exit" })
+    await w.runner.handle(await requestRun(w))
+    await w.runner.idle()
+    expect(await w.runner.cancel(await requestCancel(w))).toBe("ended")
+    const stale = await thread(w)
+    const asked = await requestCancel(w)
+    // The read lags behind: it has the earlier refusal but not this request.
+    vi.spyOn(w.memory.board, "thread").mockResolvedValueOnce(stale)
+    expect(await w.runner.cancel(asked)).toBe("ended")
+    expect(await statuses(w)).toEqual(["started", "refused", "refused"])
+  })
 })
 
 describe("a cancel asked for while the runner was off", () => {

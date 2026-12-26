@@ -43,8 +43,8 @@ importers:
         specifier: ^24.19.5
         version: 24.19.5
       '@vercel/board':
-        specifier: 0.87.1
-        version: 0.87.1
+        specifier: 0.88.0
+        version: 0.88.0(@vercel/blob@3.0.1)
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
@@ -373,37 +373,6 @@ packages:
   '@vercel/blob@3.0.1':
     resolution: {integrity: sha512-UbVK+kefM/ViozGFO1KKEDmICC/6o/LNTYdS+yIbf3sM/S39Z54idEmqt7wgd58qXaIhbABha8T5b0y8hsSjyA==}
     engines: {node: '>=22.0.0'}
-
-  '@vercel/board@0.87.1':
-    resolution: {integrity: sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg==}
-    engines: {node: '>=22.18'}
-    hasBin: true
-    peerDependencies:
-      '@chat-adapter/github': ^4.41.1
-      '@chat-adapter/linear': ^4.41.1
-      '@chat-adapter/slack': ^4.41.1
-      '@vercel/blob': ^2.8.0
-      '@vercel/connect': ^2.3.4
-      '@vercel/queue': '*'
-      chat: ^4.41.1
-      pg: ^8.11.0
-    peerDependenciesMeta:
-      '@chat-adapter/github':
-        optional: true
-      '@chat-adapter/linear':
-        optional: true
-      '@chat-adapter/slack':
-        optional: true
-      '@vercel/blob':
-        optional: true
-      '@vercel/connect':
-        optional: true
-      '@vercel/queue':
-        optional: true
-      chat:
-        optional: true
-      pg:
-        optional: true
 
   '@vercel/board@0.88.0':
     resolution: {integrity: sha512-pxwaBqJG8ubzU4FZl0bsJVC7LmuYj7zgycNSUqAsHWOJmL88MUXh3Uue888DTgwyVr624qH3+39fITrZeZ6Zng==}
@@ -1188,12 +1157,6 @@ snapshots:
   '@vercel/blob@3.0.1':
     dependencies:
       '@vercel/oidc': 6.0.5
-
-  '@vercel/board@0.87.1':
-    dependencies:
-      '@vercel/oidc': 6.0.5
-      jose: 6.3.1
-      zod: 4.6.7
 
   '@vercel/board@0.88.0(@vercel/blob@3.0.1)':
     dependencies:
